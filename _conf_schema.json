@@ -1,0 +1,120 @@
+{
+  "leaderboard": {
+    "description": "卡组榜",
+    "type": "object",
+    "items": {
+      "default_mode": {
+        "description": "默认赛制",
+        "type": "string",
+        "options": ["标准", "狂野"],
+        "default": "标准"
+      },
+      "default_period": {
+        "description": "默认时间范围",
+        "type": "string",
+        "options": ["1天", "7天", "30天"],
+        "default": "7天"
+      },
+      "page_size": {
+        "description": "每页卡组数",
+        "type": "int",
+        "default": 5,
+        "hint": "可设为 1–5。页码省略时取第 1 页。"
+      },
+      "include_deck_images": {
+        "description": "附上卡组图片",
+        "type": "bool",
+        "default": true
+      },
+      "qq_forward": {
+        "description": "使用 QQ 合并转发",
+        "type": "bool",
+        "default": true,
+        "hint": "适用于 OneBot v11 群聊和私聊。关闭后使用普通回复。"
+      },
+      "include_source_link": {
+        "description": "显示卡组原文链接",
+        "type": "bool",
+        "default": true
+      },
+      "concurrency": {
+        "description": "榜单并发上限",
+        "type": "int",
+        "default": 2,
+        "hint": "可设为 1–8。达到上限时，新查询会收到稍后再试的提示。"
+      }
+    }
+  },
+  "deck_image": {
+    "description": "卡组图片",
+    "type": "object",
+    "items": {
+      "show_hero": {
+        "description": "显示初始英雄肖像",
+        "type": "bool",
+        "default": true
+      },
+      "show_card_art": {
+        "description": "显示卡牌行插画",
+        "type": "bool",
+        "default": true
+      },
+      "font_file": {
+        "description": "中文字体文件",
+        "type": "string",
+        "default": "",
+        "hint": "填写 AstrBot 服务器上可读取的字体绝对路径。留空时使用 JIMI_HEARTHSTONE_FONT 或自动检测。"
+      }
+    }
+  },
+  "card_image": {
+    "description": "单卡图片",
+    "type": "object",
+    "items": {
+      "language": {
+        "description": "单卡图片语言",
+        "type": "string",
+        "options": ["auto", "zhCN", "enUS"],
+        "labels": ["优先简体中文，缺图时用英文", "仅简体中文", "仅英文"],
+        "default": "auto",
+        "hint": "此选项只影响图片语言。仍可用中文或英文卡名查询。"
+      }
+    }
+  },
+  "cache": {
+    "description": "内存缓存",
+    "type": "object",
+    "items": {
+      "catalog_ttl_minutes": {
+        "description": "卡牌目录有效期（分钟）",
+        "type": "int",
+        "default": 60,
+        "hint": "可设为 0–1440。0 关闭卡牌目录缓存。"
+      },
+      "catalog_stale_minutes": {
+        "description": "目录刷新失败时可继续使用旧缓存的时间（分钟）",
+        "type": "int",
+        "default": 1440,
+        "hint": "从目录过期时算起，可设为 0–10080。0 关闭旧目录回退。"
+      },
+      "artwork_ttl_minutes": {
+        "description": "插画及英雄肖像有效期（分钟）",
+        "type": "int",
+        "default": 1440,
+        "hint": "可设为 0–10080。0 关闭图片素材缓存。"
+      },
+      "artwork_max_entries": {
+        "description": "图片素材缓存张数上限",
+        "type": "int",
+        "default": 256,
+        "hint": "可设为 0–512。0 关闭图片素材缓存。"
+      },
+      "artwork_max_mib": {
+        "description": "图片素材缓存大小上限（MiB）",
+        "type": "int",
+        "default": 32,
+        "hint": "可设为 0–64。0 关闭图片素材缓存。"
+      }
+    }
+  }
+}
