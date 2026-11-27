@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 import aiohttp
 from hearthstone.deckstrings import parse_deckstring
 
+from .card_relations import find_derived_cards
 from .deck_names import localize_deck_title
 from .settings import Settings
 
@@ -80,6 +81,8 @@ class Card:
     collectible: bool
     card_set: str
     card_type: str
+    quest_reward: str = ""
+    hero_power: int = 0
 
 
 @dataclass(frozen=True)
@@ -313,16 +316,20 @@ class HearthstoneData:
                 row.get("collectible") is True,
                 row.get("set", ""),
                 row.get("type", ""),
+                row.get("questReward") or "",
+                row.get("heroPowerDbfId") or 0,
             )
         if not cards:
             raise SourceError("HearthstoneJSON 卡牌目录为空")
         return cards
 
-    async def find_cards(self, name: str) -> List[Card]:
+    async def find_cards(
+        self, name: str, catalog: Optional[Dict[int, Card]] = None
+    ) -> List[Card]:
         query = name_key(name)
         if not query:
             return []
-        chinese = await self.catalog()
+        chinese = catalog if catalog is not None else await self.catalog()
         cards = await run_in_thread(match_cards, query, chinese)
         if cards or not re.search(r"[a-z]", query):
             return cards
@@ -333,12 +340,16 @@ class HearthstoneData:
             return [chinese.get(cards[0].dbf_id, cards[0])]
         return cards
 
-    async def card_image(self, card_id: str) -> Optional[bytes]:
+    async def derived_cards(self, card: Card, catalog: Dict[int, Card]) -> List[Card]:
+        return await run_in_thread(find_derived_cards, card, catalog)
+
+    async def card_image(self, card_id: str, resolution: int = 512) -> Optional[bytes]:
         language = self.settings.card_image_language
         locales = ("zhCN", "enUS") if language == "auto" else (language,)
         for locale in locales:
             status, _, body = await self._request(
-                f"{ART_URL}/render/latest/{locale}/512x/{card_id}.png", 4 * 1024 * 1024
+                f"{ART_URL}/render/latest/{locale}/{resolution}x/{card_id}.png",
+                4 * 1024 * 1024,
             )
             if status == 200 and body.startswith(b"\x89PNG\r\n\x1a\n"):
                 return body

@@ -78,6 +78,18 @@
         "labels": ["优先简体中文，缺图时用英文", "仅简体中文", "仅英文"],
         "default": "auto",
         "hint": "此选项只影响图片语言。仍可用中文或英文卡名查询。"
+      },
+      "include_derived_cards": {
+        "description": "同时发送衍生卡图片",
+        "type": "bool",
+        "default": true,
+        "hint": "例如火车王的雏龙、动物伙伴召唤的野兽。"
+      },
+      "derived_forward_threshold": {
+        "description": "衍生卡合并转发阈值",
+        "type": "int",
+        "default": 2,
+        "hint": "成功获取的衍生卡图片超过此数量时，用 QQ 合并转发发送。主卡不计入数量。可设为 0–50。"
       }
     }
   },

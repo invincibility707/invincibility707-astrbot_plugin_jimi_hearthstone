@@ -34,6 +34,8 @@ class Settings:
     show_card_art: bool = True
     font_file: str = ""
     card_image_language: str = "auto"
+    include_derived_cards: bool = True
+    derived_forward_threshold: int = 2
     leaderboard_concurrency: int = 2
     catalog_ttl_minutes: int = 60
     catalog_stale_minutes: int = 1440
@@ -66,6 +68,14 @@ class Settings:
             font_file=font.strip() if isinstance(font, str) else "",
             card_image_language=_choice(
                 card, "language", defaults.card_image_language, ("auto", "zhCN", "enUS")
+            ),
+            include_derived_cards=_flag(card, "include_derived_cards"),
+            derived_forward_threshold=_integer(
+                card,
+                "derived_forward_threshold",
+                defaults.derived_forward_threshold,
+                0,
+                50,
             ),
             leaderboard_concurrency=_integer(
                 board, "concurrency", defaults.leaderboard_concurrency, 1, 8

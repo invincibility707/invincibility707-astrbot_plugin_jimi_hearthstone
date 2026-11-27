@@ -108,7 +108,7 @@ class JimiHearthstone(Star):
 
     @filter.command("炉石单卡")
     async def card_image(self, event: AstrMessageEvent):
-        """按简体中文或英文卡名查询单卡图片。"""
+        """按简体中文或英文卡名查询单卡及衍生卡图片。"""
         name = command_body(event)
         if not name or len(name) > 100:
             yield event.plain_result(
@@ -117,7 +117,8 @@ class JimiHearthstone(Star):
             return
 
         try:
-            cards = await self.data.find_cards(name)
+            catalog = await self.data.catalog()
+            cards = await self.data.find_cards(name, catalog)
             if not cards:
                 yield event.plain_result(f"未找到「{name}」，请检查卡名。")
                 return
@@ -135,7 +136,46 @@ class JimiHearthstone(Star):
         if picture is None:
             yield event.plain_result(f"找到了「{card.name}」，卡图暂未收录。")
             return
-        yield event.chain_result([Image.fromBytes(picture)])
+        main_image = Image.fromBytes(picture)
+        del picture
+        if not self.settings.include_derived_cards:
+            yield event.chain_result([main_image])
+            return
+
+        derived = await self.data.derived_cards(card, catalog)
+        del catalog
+
+        portraits = []
+        # Download in order to bound temporary image bytes even for large token pools.
+        for item in derived:
+            try:
+                image = await self.data.card_image(item.id, resolution=256)
+            except SourceError as exc:
+                logger.warning(f"炉石衍生卡图片查询失败（{item.id}）：{exc}")
+                continue
+            if image is not None:
+                portraits.append((item.name, Image.fromBytes(image)))
+                del image
+
+        if (
+            event.get_platform_name() == "aiocqhttp"
+            and len(portraits) > self.settings.derived_forward_threshold
+        ):
+            nodes = [
+                Node(
+                    uin=event.get_self_id(),
+                    name=PLUGIN_NAME,
+                    content=[Plain(title), image],
+                )
+                for title, image in [(card.name, main_image), *portraits]
+            ]
+            try:
+                await event.send(MessageChain([Nodes(nodes)]))
+                return
+            except Exception as exc:
+                logger.warning(f"QQ 单卡衍生卡合并转发发送失败：{exc}")
+
+        yield event.chain_result([main_image, *(image for _, image in portraits)])
 
     @filter.command("炉石卡组榜")
     async def recent_decks(self, event: AstrMessageEvent):
