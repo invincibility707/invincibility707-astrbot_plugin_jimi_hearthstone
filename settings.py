@@ -1,5 +1,8 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Tuple
+
+from .schedule_utils import parse_schedule_times, parse_target_groups
 
 
 def _group(config, name):
@@ -17,9 +20,14 @@ def _integer(group, key, default, minimum, maximum):
     return min(max(value, minimum), maximum) if type(value) is int else default
 
 
-def _flag(group, key):
+def _flag(group, key, default: bool = True):
     value = group.get(key)
-    return value if isinstance(value, bool) else True
+    return value if isinstance(value, bool) else default
+
+
+def _text(group, key):
+    value = group.get(key)
+    return value.strip() if isinstance(value, str) else ""
 
 
 @dataclass(frozen=True)
@@ -34,6 +42,14 @@ class Settings:
     random_default_period: str = "30天"
     random_include_deck_images: bool = True
     random_include_source_link: bool = True
+    schedule_enabled: bool = False
+    schedule_groups: Tuple[str, ...] = ()
+    schedule_times: Tuple[str, ...] = ()
+    schedule_duplicate_times: Tuple[str, ...] = ()
+    schedule_invalid_times: Tuple[str, ...] = ()
+    schedule_filter_args: str = ""
+    schedule_platform_id: str = ""
+    schedule_message_prefix: str = ""
     show_hero: bool = True
     show_card_art: bool = True
     font_file: str = ""
@@ -54,10 +70,13 @@ class Settings:
         defaults = cls()
         board = _group(config, "leaderboard")
         random_deck = _group(config, "random_deck")
+        schedule = _group(config, "random_deck_schedule")
         deck = _group(config, "deck_image")
         card = _group(config, "card_image")
         cache = _group(config, "cache")
-        font = deck.get("font_file", "")
+        schedule_times, duplicate_times, invalid_times = parse_schedule_times(
+            schedule.get("times")
+        )
         return cls(
             default_mode=_choice(
                 board, "default_mode", defaults.default_mode, ("标准", "狂野")
@@ -83,9 +102,17 @@ class Settings:
             ),
             random_include_deck_images=_flag(random_deck, "include_deck_images"),
             random_include_source_link=_flag(random_deck, "include_source_link"),
+            schedule_enabled=_flag(schedule, "enabled", default=False),
+            schedule_groups=parse_target_groups(schedule.get("groups")),
+            schedule_times=schedule_times,
+            schedule_duplicate_times=duplicate_times,
+            schedule_invalid_times=invalid_times,
+            schedule_filter_args=_text(schedule, "filter_args"),
+            schedule_platform_id=_text(schedule, "platform_id"),
+            schedule_message_prefix=_text(schedule, "message_prefix"),
             show_hero=_flag(deck, "show_hero"),
             show_card_art=_flag(deck, "show_card_art"),
-            font_file=font.strip() if isinstance(font, str) else "",
+            font_file=_text(deck, "font_file"),
             card_image_language=_choice(
                 card, "language", defaults.card_image_language, ("auto", "zhCN", "enUS")
             ),

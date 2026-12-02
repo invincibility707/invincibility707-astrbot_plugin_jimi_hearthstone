@@ -75,6 +75,48 @@
       }
     }
   },
+  "random_deck_schedule": {
+    "description": "定时发送随机卡组",
+    "type": "object",
+    "items": {
+      "enabled": {
+        "description": "开启定时发送",
+        "type": "bool",
+        "default": false,
+        "hint": "开启后按下方配置的时间向目标群聊主动发送随机卡组。"
+      },
+      "groups": {
+        "description": "目标群聊列表",
+        "type": "list",
+        "default": [],
+        "hint": "留空时所有群聊都不发送。支持直接填 QQ 群号（如 123456789）或完整 unified_msg_origin（如 aiocqhttp:GroupMessage:123456789）。"
+      },
+      "times": {
+        "description": "定时发送时间（北京时间）",
+        "type": "list",
+        "default": [],
+        "hint": "24 小时制 HH:MM，支持添加多个时间（如 09:00、20:30），不可重复；重复或无效时间会自动忽略并记录日志。"
+      },
+      "filter_args": {
+        "description": "定时推送筛选条件（选填）",
+        "type": "string",
+        "default": "",
+        "hint": "语法与 /随机卡组 选项一致（如“娱乐”“狂野 娱乐”“标准 上分 法师”）。留空则沿用随机卡组默认赛制与时间范围。"
+      },
+      "platform_id": {
+        "description": "指定平台适配器 ID（选填）",
+        "type": "string",
+        "default": "",
+        "hint": "仅在填写纯群号且同时启用多个机器人适配器时需要指定；留空自动匹配已启用的 OneBot v11（aiocqhttp）适配器。"
+      },
+      "message_prefix": {
+        "description": "推送消息前缀（选填）",
+        "type": "string",
+        "default": "",
+        "hint": "留空时消息格式与 /随机卡组 完全一致；填写后显示在卡组信息第一行之前。"
+      }
+    }
+  },
   "deck_image": {
     "description": "卡组图片",
     "type": "object",
