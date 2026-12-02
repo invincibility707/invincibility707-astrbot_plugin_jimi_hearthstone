@@ -18,6 +18,13 @@ from hearthstone.deckstrings import parse_deckstring
 
 from .card_relations import find_derived_cards
 from .deck_names import localize_deck_title
+from .random_decks import (
+    CLASS_CATEGORIES,
+    DeckCandidate,
+    RandomDeckQuery,
+    extract_rank_and_score,
+    filter_candidates,
+)
 from .settings import Settings
 
 CARDS_URL = "https://api.hearthstonejson.com/v1/latest"
@@ -54,6 +61,8 @@ INITIAL_HEROES = {
 }
 HERO_CLASS_BY_DBF = {dbf: card_class for card_class, (_, dbf) in INITIAL_HEROES.items()}
 HERO_PORTRAITS = {card_id for card_id, _ in INITIAL_HEROES.values()}
+POOL_CACHE_MAX_ENTRIES = 32
+POST_CACHE_MAX_ENTRIES = 64
 
 
 async def run_in_thread(function, *args):
@@ -208,14 +217,20 @@ class HearthstoneData:
         self._tiles = OrderedDict()
         self._tile_bytes = 0
         self._tile_tasks = {}
+        self._deck_pools = OrderedDict()
+        self._deck_posts = OrderedDict()
+        self._pool_tasks = {}
 
     async def close(self):
         self._closed = True
-        tasks = tuple(self._tile_tasks.values())
+        tasks = (*self._tile_tasks.values(), *self._pool_tasks.values())
         self._tile_tasks.clear()
+        self._pool_tasks.clear()
         self._catalogs.clear()
         self._tiles.clear()
         self._tile_bytes = 0
+        self._deck_pools.clear()
+        self._deck_posts.clear()
         for task in tasks:
             task.cancel()
         session, self._session = self._session, None
@@ -472,3 +487,226 @@ class HearthstoneData:
             url,
             content_parser.code,
         )
+
+    @staticmethod
+    def _deck_candidate(post: dict, mode: str) -> DeckCandidate:
+        post_id = post["id"]
+        if type(post_id) is not int or post_id <= 0:
+            raise ValueError("invalid post id")
+        date = datetime.fromisoformat(post["date_gmt"])
+        if date.tzinfo is None:
+            date = date.replace(tzinfo=timezone.utc)
+        url = post["link"]
+        parsed = urlsplit(url)
+        if parsed.scheme != "https" or parsed.netloc != "hearthstone-decks.net":
+            raise ValueError("unexpected deck permalink")
+        raw_title = " ".join(
+            unescape(re.sub(r"<[^>]*>", "", post["title"]["rendered"])).split()
+        )
+        categories = tuple(
+            cat for cat in post.get("categories", ()) if type(cat) is int
+        )
+        rank, wins, losses = extract_rank_and_score(raw_title)
+        return DeckCandidate(
+            post_id=post_id,
+            mode=mode,
+            date=date.astimezone(CHINA_TIME),
+            url=url,
+            raw_title=raw_title,
+            title=localize_deck_title(raw_title, mode),
+            categories=categories,
+            rank=rank,
+            wins=wins,
+            losses=losses,
+        )
+
+    async def deck_candidates(
+        self,
+        mode: str,
+        days: int,
+        *,
+        category_id: Optional[int] = None,
+        page: int = 1,
+    ) -> Tuple[List[DeckCandidate], int]:
+        if self._closed:
+            raise SourceError("插件已停止")
+        key = (mode, days, category_id, page)
+        now = monotonic()
+        for cache_key, (expires_at, _, _) in tuple(self._deck_pools.items()):
+            if now >= expires_at:
+                del self._deck_pools[cache_key]
+        cached = self._deck_pools.get(key)
+        if cached and now < cached[0]:
+            self._deck_pools.move_to_end(key)
+            return list(cached[1]), cached[2]
+
+        task = self._pool_tasks.get(key)
+        if task is None:
+            task = asyncio.create_task(
+                self._fetch_deck_candidates(mode, days, category_id, page)
+            )
+            self._pool_tasks[key] = task
+        candidates, pages = await asyncio.shield(task)
+        return list(candidates), pages
+
+    async def _fetch_deck_candidates(
+        self, mode: str, days: int, category_id: Optional[int], page: int
+    ) -> Tuple[List[DeckCandidate], int]:
+        key = (mode, days, category_id, page)
+        try:
+            now = datetime.now(timezone.utc).replace(microsecond=0)
+            start = now - timedelta(days=days)
+            params = {
+                "categories": category_id if category_id is not None else FORMATS[mode],
+                "after": start.isoformat(),
+                "before": now.isoformat(),
+                "per_page": 100,
+                "page": page,
+                "orderby": "date",
+                "order": "desc",
+                "_fields": "id,date_gmt,link,title,categories",
+            }
+            status, headers, body = await self._request(
+                POSTS_URL, 1024 * 1024, params=params
+            )
+            if status == 400 and page > 1:
+                try:
+                    error = json.loads(body)
+                except ValueError as exc:
+                    raise SourceError("Hearthstone-Decks.net 卡组响应无法解析") from exc
+                if (
+                    isinstance(error, dict)
+                    and error.get("code") == "rest_post_invalid_page_number"
+                ):
+                    return [], 0
+            if status != 200:
+                raise SourceError(f"Hearthstone-Decks.net 卡组接口 HTTP {status}")
+            try:
+                posts = json.loads(body)
+                if not isinstance(posts, list):
+                    raise ValueError("posts is not a list")
+                pages = int(headers.get("X-WP-TotalPages", "0") or 0)
+                candidates = [
+                    candidate
+                    for candidate in (
+                        self._deck_candidate(post, mode) for post in posts
+                    )
+                    if start <= candidate.date <= now
+                ]
+            except (ValueError, TypeError, KeyError, AttributeError) as exc:
+                raise SourceError("Hearthstone-Decks.net 卡组响应无法解析") from exc
+
+            ttl = self.settings.deck_pool_ttl_minutes * 60
+            if not self._closed and ttl:
+                self._deck_pools[key] = (monotonic() + ttl, candidates, pages)
+                self._deck_pools.move_to_end(key)
+                while len(self._deck_pools) > POOL_CACHE_MAX_ENTRIES:
+                    self._deck_pools.popitem(last=False)
+            return candidates, pages
+        finally:
+            self._pool_tasks.pop(key, None)
+
+    async def deck_entry_by_id(self, post_id: int, mode: str) -> DeckEntry:
+        if self._closed:
+            raise SourceError("插件已停止")
+        key = (post_id, mode)
+        now = monotonic()
+        for cache_key, (expires_at, _) in tuple(self._deck_posts.items()):
+            if now >= expires_at:
+                del self._deck_posts[cache_key]
+        cached = self._deck_posts.get(key)
+        if cached and now < cached[0]:
+            self._deck_posts.move_to_end(key)
+            return cached[1]
+
+        status, _, body = await self._request(
+            f"{POSTS_URL}/{post_id}",
+            512 * 1024,
+            params={"_fields": "date_gmt,link,title,content"},
+        )
+        if status != 200:
+            raise SourceError(f"Hearthstone-Decks.net 卡组详情接口 HTTP {status}")
+        try:
+            post = json.loads(body)
+            if not isinstance(post, dict):
+                raise ValueError("post is not an object")
+            entry = self._deck_entry(post, mode)
+        except (ValueError, TypeError, KeyError, AttributeError) as exc:
+            raise SourceError("Hearthstone-Decks.net 卡组详情无法解析") from exc
+
+        ttl = self.settings.deck_pool_ttl_minutes * 60
+        if not self._closed and ttl:
+            self._deck_posts[key] = (monotonic() + max(ttl, 1800), entry)
+            self._deck_posts.move_to_end(key)
+            while len(self._deck_posts) > POST_CACHE_MAX_ENTRIES:
+                self._deck_posts.popitem(last=False)
+        return entry
+
+    async def random_deck_candidates(
+        self, query: RandomDeckQuery
+    ) -> List[DeckCandidate]:
+        modes = ("标准", "狂野") if query.mode == "全部" else (query.mode,)
+        targets = [
+            (
+                mode,
+                CLASS_CATEGORIES[mode][query.hero_class]
+                if query.hero_class
+                else None,
+            )
+            for mode in modes
+        ]
+        results = await asyncio.gather(
+            *(
+                self.deck_candidates(mode, query.days, category_id=category_id, page=1)
+                for mode, category_id in targets
+            ),
+            return_exceptions=True,
+        )
+
+        candidates: List[DeckCandidate] = []
+        seen_ids: Set[int] = set()
+        extra_targets: List[Tuple[str, Optional[int]]] = []
+        first_error: Optional[Exception] = None
+        succeeded = 0
+        for (mode, category_id), result in zip(targets, results):
+            if isinstance(result, Exception):
+                if first_error is None:
+                    first_error = result
+                continue
+            succeeded += 1
+            items, pages = result
+            for item in items:
+                if item.post_id not in seen_ids:
+                    seen_ids.add(item.post_id)
+                    candidates.append(item)
+            if pages > 1:
+                extra_targets.append((mode, category_id))
+
+        if succeeded == 0 and first_error is not None:
+            raise first_error
+
+        matched = filter_candidates(
+            candidates, style=query.style, hero_class=query.hero_class
+        )
+        if not matched and extra_targets:
+            more_results = await asyncio.gather(
+                *(
+                    self.deck_candidates(
+                        mode, query.days, category_id=category_id, page=2
+                    )
+                    for mode, category_id in extra_targets
+                ),
+                return_exceptions=True,
+            )
+            for result in more_results:
+                if isinstance(result, Exception):
+                    continue
+                items, _ = result
+                for item in items:
+                    if item.post_id not in seen_ids:
+                        seen_ids.add(item.post_id)
+                        candidates.append(item)
+            matched = filter_candidates(
+                candidates, style=query.style, hero_class=query.hero_class
+            )
+        return matched

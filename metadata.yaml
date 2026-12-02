@@ -1,6 +1,7 @@
 name: astrbot_plugin_jimi_hearthstone
 display_name: 基米炉石传说助手
-desc: 将炉石传说卡组代码转为图片，查询单卡图片与近期标准、狂野卡组。
-version: v1.5.0
+desc: 将炉石传说卡组代码转为图片，查询单卡图片、近期卡组榜与随机卡组。
+version: v1.6.0
 author: 基米
+repo: https://github.com/invincibility707/invincibility707-astrbot_plugin_jimi_hearthstone
 

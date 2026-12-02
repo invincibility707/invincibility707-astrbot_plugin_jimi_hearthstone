@@ -30,6 +30,10 @@ class Settings:
     include_deck_images: bool = True
     qq_forward: bool = True
     include_source_link: bool = True
+    random_default_mode: str = "全部"
+    random_default_period: str = "30天"
+    random_include_deck_images: bool = True
+    random_include_source_link: bool = True
     show_hero: bool = True
     show_card_art: bool = True
     font_file: str = ""
@@ -42,12 +46,14 @@ class Settings:
     artwork_ttl_minutes: int = 1440
     artwork_max_entries: int = 256
     artwork_max_mib: int = 32
+    deck_pool_ttl_minutes: int = 15
 
     @classmethod
     def from_config(cls, config):
         config = config if isinstance(config, Mapping) else {}
         defaults = cls()
         board = _group(config, "leaderboard")
+        random_deck = _group(config, "random_deck")
         deck = _group(config, "deck_image")
         card = _group(config, "card_image")
         cache = _group(config, "cache")
@@ -63,6 +69,20 @@ class Settings:
             include_deck_images=_flag(board, "include_deck_images"),
             qq_forward=_flag(board, "qq_forward"),
             include_source_link=_flag(board, "include_source_link"),
+            random_default_mode=_choice(
+                random_deck,
+                "default_mode",
+                defaults.random_default_mode,
+                ("全部", "标准", "狂野"),
+            ),
+            random_default_period=_choice(
+                random_deck,
+                "default_period",
+                defaults.random_default_period,
+                ("1天", "7天", "30天", "90天"),
+            ),
+            random_include_deck_images=_flag(random_deck, "include_deck_images"),
+            random_include_source_link=_flag(random_deck, "include_source_link"),
             show_hero=_flag(deck, "show_hero"),
             show_card_art=_flag(deck, "show_card_art"),
             font_file=font.strip() if isinstance(font, str) else "",
@@ -94,5 +114,12 @@ class Settings:
             ),
             artwork_max_mib=_integer(
                 cache, "artwork_max_mib", defaults.artwork_max_mib, 0, 64
+            ),
+            deck_pool_ttl_minutes=_integer(
+                cache,
+                "deck_pool_ttl_minutes",
+                defaults.deck_pool_ttl_minutes,
+                0,
+                1440,
             ),
         )

@@ -45,6 +45,36 @@
       }
     }
   },
+  "random_deck": {
+    "description": "随机卡组",
+    "type": "object",
+    "items": {
+      "default_mode": {
+        "description": "默认赛制",
+        "type": "string",
+        "options": ["全部", "标准", "狂野"],
+        "default": "全部",
+        "hint": "设为“全部”时同时从标准与狂野卡组中随机抽取。"
+      },
+      "default_period": {
+        "description": "默认时间范围",
+        "type": "string",
+        "options": ["1天", "7天", "30天", "90天"],
+        "default": "30天",
+        "hint": "范围越大，娱乐与冷门职业卡组可选数量越多。"
+      },
+      "include_deck_images": {
+        "description": "附上卡组图片",
+        "type": "bool",
+        "default": true
+      },
+      "include_source_link": {
+        "description": "显示卡组原文链接",
+        "type": "bool",
+        "default": true
+      }
+    }
+  },
   "deck_image": {
     "description": "卡组图片",
     "type": "object",
@@ -126,6 +156,12 @@
         "type": "int",
         "default": 32,
         "hint": "可设为 0–64。0 关闭图片素材缓存。"
+      },
+      "deck_pool_ttl_minutes": {
+        "description": "随机卡组候选池缓存有效期（分钟）",
+        "type": "int",
+        "default": 15,
+        "hint": "可设为 0–1440。0 关闭随机卡组候选池与单篇缓存。"
       }
     }
   }

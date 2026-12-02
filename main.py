@@ -1,4 +1,6 @@
 import asyncio
+import random
+from collections import OrderedDict, deque
 from dataclasses import replace
 from typing import Dict, List, Optional, Tuple
 
@@ -20,10 +22,19 @@ from .hearthstone_data import (
     decode_deck,
     run_in_thread,
 )
+from .random_decks import (
+    RANDOM_DAYS,
+    describe_query,
+    parse_random_deck_args,
+    random_deck_usage,
+)
 from .render import FontUnavailable, render_deck
 from .settings import Settings
 
 PLUGIN_NAME = "基米炉石传说助手"
+RECENT_PICKS_MAX_SESSIONS = 128
+RECENT_PICKS_PER_SESSION = 5
+RANDOM_DECK_MAX_ATTEMPTS = 5
 
 
 def command_body(event: AstrMessageEvent) -> str:
@@ -44,6 +55,28 @@ class JimiHearthstone(Star):
             "/炉石卡组榜 [标准|狂野] [1天|7天|30天] [页码]\n"
             f"默认查询{self.settings.default_mode}近 {DAYS[self.settings.default_period]} 天的第 1 页"
         )
+        self._random_deck_usage = random_deck_usage(
+            self.settings.random_default_mode,
+            RANDOM_DAYS[self.settings.random_default_period],
+        )
+        self._recent_random_picks: OrderedDict = OrderedDict()
+
+    @staticmethod
+    def _format_deck_text(entry: DeckEntry, include_source_link: bool) -> str:
+        text = f"{entry.date:%m-%d %H:%M} · {entry.title}"
+        if include_source_link:
+            text += f" · · {entry.url}"
+        return text
+
+    def _record_random_pick(self, session_key: str, post_id: int):
+        recent = self._recent_random_picks.get(session_key)
+        if recent is None:
+            recent = deque(maxlen=RECENT_PICKS_PER_SESSION)
+            self._recent_random_picks[session_key] = recent
+        recent.append(post_id)
+        self._recent_random_picks.move_to_end(session_key)
+        while len(self._recent_random_picks) > RECENT_PICKS_MAX_SESSIONS:
+            self._recent_random_picks.popitem(last=False)
 
     async def _deck_art(
         self, decks: List[Deck]
@@ -73,7 +106,8 @@ class JimiHearthstone(Star):
             "/炉石卡组 <卡组代码>  生成卡组图片\n"
             "/炉石单卡 <卡名>  查询单卡图片\n"
             f"{self._deck_list_usage}\n"
-            "例如：/炉石单卡 火球术、/炉石卡组榜 狂野 7天 2"
+            "/随机卡组 [标准|狂野] [娱乐|上分|快攻|控制|组合技|宇宙|40|任务] [职业] [1天|7天|30天|90天]\n"
+            "例如：/炉石单卡 火球术、/炉石卡组榜 狂野 7天 2、/随机卡组 娱乐"
         )
 
     @filter.command("炉石卡组")
@@ -268,9 +302,7 @@ class JimiHearthstone(Star):
                 return
 
         for entry, deck in decks:
-            text = f"{entry.date:%m-%d %H:%M} · {entry.title}"
-            if self.settings.include_source_link:
-                text += f" · · {entry.url}"
+            text = self._format_deck_text(entry, self.settings.include_source_link)
             if not use_forward:
                 text = "\n\n" + text
             content = [Plain(f"{text}\n\n{entry.code}")]
@@ -317,5 +349,106 @@ class JimiHearthstone(Star):
             prefix = "部分卡组获取失败：" if cards else "未能获取可用卡组："
             yield event.plain_result(prefix + "；".join(failures))
 
+    @filter.command("随机卡组", alias={"炉石随机卡组"})
+    async def random_deck(self, event: AstrMessageEvent):
+        """随机抽取一套符合条件的近期炉石卡组。"""
+        query, error = parse_random_deck_args(
+            command_body(event).split(),
+            self.settings.random_default_mode,
+            RANDOM_DAYS[self.settings.random_default_period],
+        )
+        if error or query is None:
+            yield event.plain_result(error or self._random_deck_usage)
+            return
+
+        try:
+            candidates = await self.data.random_deck_candidates(query)
+        except SourceError as exc:
+            logger.warning(f"炉石随机卡组列表查询失败：{exc}")
+            yield event.plain_result("暂时无法查询近期卡组，请稍后再试。")
+            return
+
+        if not candidates:
+            yield event.plain_result(
+                f"没有找到{describe_query(query)}，可以放宽筛选条件或扩大时间范围再试。"
+            )
+            return
+
+        session_key = getattr(event, "unified_msg_origin", None) or ""
+        recent = self._recent_random_picks.get(session_key)
+        fresh = [
+            item for item in candidates if not recent or item.post_id not in recent
+        ]
+        stale = [item for item in candidates if recent and item.post_id in recent]
+        random.shuffle(fresh)
+        random.shuffle(stale)
+        ordered = fresh + stale
+
+        chosen: Optional[Tuple[int, DeckEntry, Deck]] = None
+        last_source_error: Optional[SourceError] = None
+        for candidate in ordered[:RANDOM_DECK_MAX_ATTEMPTS]:
+            try:
+                entry = await self.data.deck_entry_by_id(
+                    candidate.post_id, candidate.mode
+                )
+            except SourceError as exc:
+                last_source_error = exc
+                logger.warning(
+                    f"炉石随机卡组详情查询失败（{candidate.url}）：{exc}"
+                )
+                continue
+            try:
+                deck = decode_deck(entry.code)
+            except InvalidDeck:
+                logger.warning(
+                    f"炉石随机卡组代码无效或缺失（{candidate.url}），尝试重抽"
+                )
+                continue
+            chosen = (candidate.post_id, entry, replace(deck, title=entry.title))
+            break
+
+        if chosen is None:
+            if last_source_error is not None:
+                yield event.plain_result("暂时无法获取随机卡组详情，请稍后再试。")
+            else:
+                yield event.plain_result("抽到的卡组代码暂不可用，请重试一次。")
+            return
+
+        post_id, entry, deck = chosen
+        self._record_random_pick(session_key, post_id)
+
+        text = self._format_deck_text(entry, self.settings.random_include_source_link)
+        content = [Plain(f"{text}\n\n{entry.code}")]
+        if self.settings.random_include_deck_images:
+            try:
+                catalog, tiles = await self._deck_art([deck])
+            except SourceError as exc:
+                logger.warning(f"炉石随机卡组卡牌资料查询失败：{exc}")
+                yield event.plain_result(
+                    "暂时无法读取卡牌资料来生成卡组图片，请稍后再试。"
+                )
+                return
+            try:
+                picture = await run_in_thread(
+                    render_deck, deck, catalog, tiles, self.settings.font_file
+                )
+            except FontUnavailable:
+                logger.warning(f"{PLUGIN_NAME}缺少可用的中文字体")
+                yield event.plain_result(
+                    "卡组出图需要中文字体，请联系管理员检查插件安装说明。"
+                )
+                return
+            except OSError as exc:
+                logger.warning(f"炉石随机卡组出图失败（{entry.url}）：{exc}")
+                yield event.plain_result("卡组图片生成失败，请稍后再试。")
+                return
+            finally:
+                del catalog, tiles
+            content.append(Image.fromBytes(picture))
+            del picture
+
+        yield event.chain_result(content)
+
     async def terminate(self):
+        self._recent_random_picks.clear()
         await self.data.close()
