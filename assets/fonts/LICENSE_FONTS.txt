@@ -1,0 +1,4 @@
+Bundled Hearthstone-style fonts for offline Windows/Linux rendering consistency:
+- belwe-bold.ttf: Belwe Bd BT Bold (numerals for mana cost / attack / health / durability / armor), sourced from wnr/firestone-view.
+- GBJenLei-Medium.woff: AR LisuGB Medium (zhCN card title & tribe font), sourced from Vincent-the-gamer/cardforge (MIT License).
+- BlizzardGlobal.woff: BlizzardGlobal Regular (zhCN card description body font, losslessly packed as WOFF 1.0), sourced from Vincent-the-gamer/cardforge (MIT License).

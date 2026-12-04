@@ -9,6 +9,12 @@ from typing import List, Optional, Tuple
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
+from .hs_fonts import (
+    draw_hs_stat_number,
+    load_body_font,
+    load_mana_crystal,
+    load_title_font,
+)
 from .render import fit_text, font_path
 
 _ASSETS_ROOT = Path(__file__).resolve().parent / "assets" / "card_frames"
@@ -359,24 +365,34 @@ def _draw_ribbon_title(
         return
 
     scratch = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
-    font_size = 30
-    while font_size > 18:
-        f = ImageFont.truetype(fp, font_size)
+    font_size = 34
+    while font_size > 20:
+        f = load_title_font(font_size, fp)
         if scratch.textlength(text, font=f) <= max_width:
             break
         font_size -= 2
-    font = ImageFont.truetype(fp, font_size)
+    font = load_title_font(font_size, fp)
 
     if curve_mode == "flat":
         draw = ImageDraw.Draw(canvas)
+        fit_t = fit_text(draw, text, font, int(max_width))
+        draw.text(
+            (center_x, base_y + 2),
+            fit_t,
+            font=font,
+            anchor="mm",
+            fill="#000000",
+            stroke_width=2,
+            stroke_fill="#000000",
+        )
         draw.text(
             (center_x, base_y),
-            fit_text(draw, text, font, int(max_width)),
+            fit_t,
             font=font,
             anchor="mm",
             fill="#ffffff",
-            stroke_width=3,
-            stroke_fill="#120b06",
+            stroke_width=2,
+            stroke_fill="#000000",
         )
         return
 
@@ -386,27 +402,24 @@ def _draw_ribbon_title(
     span = max(max_width * 0.92, total_w)
 
     def _ribbon_curve(u: float) -> Tuple[float, float]:
-        """u in [-1, 1] -> (dy_offset, slope_deg) matching CardForge Hearthstone ribbons."""
+        """u in [-1, 1] -> (dy_offset, slope_deg) matching official Hearthstone ribbons."""
         if curve_mode == "minion":
-            # Classic Hearthstone minion S-ribbon: slightly dipped left, rising arch right-center, softening right
-            dy = -14.0 * math.sin(u * 1.42) + 4.0 * (u * u)
-            d_dy_du = -14.0 * 1.42 * math.cos(u * 1.42) + 8.0 * u
+            dy = -9.5 * math.sin(u * 1.35) + 3.0 * (u * u)
+            d_dy_du = -9.5 * 1.35 * math.cos(u * 1.35) + 6.0 * u
             angle = math.degrees(math.atan2(d_dy_du, span * 0.5))
             return dy, angle
         if curve_mode == "spell":
-            # Gentle downward-open arch (highest in center)
-            dy = 17.0 * (u * u) - 7.0
-            d_dy_du = 34.0 * u
-            angle = math.degrees(math.atan2(d_dy_du, span * 0.5))
-            return dy, angle
-        if curve_mode == "hero":
             dy = 15.0 * (u * u) - 6.0
             d_dy_du = 30.0 * u
             angle = math.degrees(math.atan2(d_dy_du, span * 0.5))
             return dy, angle
-        # location: subtle upward bowl
-        dy = -10.0 * (u * u) + 4.0
-        d_dy_du = -20.0 * u
+        if curve_mode == "hero":
+            dy = 14.0 * (u * u) - 5.0
+            d_dy_du = 28.0 * u
+            angle = math.degrees(math.atan2(d_dy_du, span * 0.5))
+            return dy, angle
+        dy = -9.0 * (u * u) + 3.5
+        d_dy_du = -18.0 * u
         angle = math.degrees(math.atan2(d_dy_du, span * 0.5))
         return dy, angle
 
@@ -420,13 +433,22 @@ def _draw_ribbon_title(
         tile = Image.new("RGBA", (tile_sz, tile_sz), (0, 0, 0, 0))
         td = ImageDraw.Draw(tile)
         td.text(
+            (tile_sz // 2, tile_sz // 2 + 2),
+            ch,
+            font=font,
+            anchor="mm",
+            fill="#000000",
+            stroke_width=2,
+            stroke_fill="#000000",
+        )
+        td.text(
             (tile_sz // 2, tile_sz // 2),
             ch,
             font=font,
             anchor="mm",
             fill="#ffffff",
-            stroke_width=3,
-            stroke_fill="#120b06",
+            stroke_width=2,
+            stroke_fill="#000000",
         )
         rot = tile.rotate(-angle_deg, resample=Image.Resampling.BICUBIC, expand=True)
         px = int(round(center_x + x_rel - rot.width / 2.0))
@@ -441,19 +463,19 @@ def _draw_hs_number(
     cy: float,
     value: int,
     fp: str,
-    size: int = 52,
+    size: int = 86,
 ):
-    text = str(value)
-    adj_size = size - 8 if len(text) >= 2 else size
-    font = ImageFont.truetype(fp, adj_size)
-    draw.text(
-        (cx, cy),
-        text,
-        font=font,
-        anchor="mm",
+    draw_hs_stat_number(
+        draw,
+        cx,
+        cy,
+        value,
+        size=size,
+        stroke_width=5,
         fill="#ffffff",
-        stroke_width=4,
         stroke_fill="#000000",
+        shadow_offset=(0, 3),
+        fallback_path=fp,
     )
 
 
@@ -470,22 +492,24 @@ def _draw_description_box(
 ):
     body = text.strip() or "一张充满神秘力量的卡牌。"
     box_h = y1 - y0
-    # Auto-pick crisp font size that fits comfortably inside the official parchment box.
-    chosen_font = ImageFont.truetype(fp, 21)
+    # Match official hs.blizzard.cn/cards/ scaling: punchier 29px for 1-2 lines, smoothly stepping down for longer text.
+    chosen_font = load_body_font(23, fp)
     chosen_lines: List[List[Tuple[str, bool]]] = []
-    chosen_step = 28
-    for size in (22, 20, 18, 17):
-        f = ImageFont.truetype(fp, size)
-        step = int(size * 1.32)
+    chosen_step = 30
+    for size in (29, 26, 23, 21, 19, 17):
+        f = load_body_font(size, fp)
+        step = int(size * 1.28)
         max_l = max(2, int(box_h // step))
         lines = _wrap_rich_lines(draw, body, f, max_width, max_lines=max_l + 1)
         if len(lines) <= max_l or size == 17:
+            if size == 29 and len(lines) > 2:
+                continue
             chosen_font = f
             chosen_lines = lines[:max_l]
             chosen_step = step
             break
 
-    fg_normal = "#f5efe6" if dark_bg else "#1d140c"
+    fg_normal = "#f5efe6" if dark_bg else "#1b140d"
     fg_bold = "#ffffff" if dark_bg else "#0d0804"
     block_h = (len(chosen_lines) - 1) * chosen_step + chosen_font.size if chosen_lines else 0
     ty = y0 + (box_h - block_h) / 2.0
@@ -495,14 +519,9 @@ def _draw_description_box(
         lx = cx - line_w / 2.0
         for seg, is_bold in parts:
             if is_bold:
-                draw.text(
-                    (lx, ty),
-                    seg,
-                    font=chosen_font,
-                    fill=fg_bold,
-                    stroke_width=1,
-                    stroke_fill=fg_bold,
-                )
+                draw.text((lx, ty), seg, font=chosen_font, fill=fg_bold)
+                draw.text((lx + 1.0, ty), seg, font=chosen_font, fill=fg_bold)
+                draw.text((lx + 0.5, ty + 0.6), seg, font=chosen_font, fill=fg_bold)
             else:
                 draw.text((lx, ty), seg, font=chosen_font, fill=fg_normal)
             lx += draw.textlength(seg, font=chosen_font)
@@ -546,13 +565,15 @@ def _compose_official_card(
     _paste_centered(card, frame_img, 0, -20)
 
     # 3. Description parchment / dark steel area + rarity socket + rarity gem + name ribbon.
+    mana_crystal = load_mana_crystal((106, 109)) or _load_asset("materials/cost-crystal.png")
+
     if ctype == "minion":
         _paste_centered(card, _load_asset("materials/minion-desc.png"), 0, 407)
         if rslug:
             _paste_centered(card, _load_asset("materials/minion-rarity-mask.png"), 13, 370)
             _paste_centered(card, _load_asset(f"materials/rarity-{rslug}.png"), 6.5, 381)
         _paste_centered(card, _load_asset("materials/minion-name.png"), 0, 323)
-        _paste_centered(card, _load_asset("materials/cost-crystal.png"), -160, 60)
+        _paste_centered(card, mana_crystal, -160, 58)
         _paste_centered(card, _load_asset("materials/attack.png"), -170, 505)
         _paste_centered(card, _load_asset("materials/vitality.png"), 156, 511)
         if spec.race:
@@ -561,12 +582,12 @@ def _compose_official_card(
             _paste_centered(card, _load_asset("materials/minion-dragon.png"), 50, 21)
 
         _draw_ribbon_title(
-            card, spec.name, fp, center_x=_CX + 2, base_y=358 + _Y_SHIFT, max_width=292, curve_mode="minion"
+            card, spec.name, fp, center_x=_CX + 2, base_y=356 + _Y_SHIFT, max_width=292, curve_mode="minion"
         )
         draw = ImageDraw.Draw(card)
-        _draw_hs_number(draw, _CX - 160, 111 + _Y_SHIFT, spec.cost, fp, size=56)
-        _draw_hs_number(draw, _CX - 162, 578 + _Y_SHIFT, spec.attack if spec.attack is not None else 0, fp, size=50)
-        _draw_hs_number(draw, _CX + 157, 578 + _Y_SHIFT, spec.health if spec.health is not None else 1, fp, size=50)
+        _draw_hs_number(draw, _CX - 160, 111 + _Y_SHIFT, spec.cost, fp, size=94)
+        _draw_hs_number(draw, _CX - 160, 578 + _Y_SHIFT, spec.attack if spec.attack is not None else 0, fp, size=86)
+        _draw_hs_number(draw, _CX + 157, 578 + _Y_SHIFT, spec.health if spec.health is not None else 1, fp, size=86)
         _draw_description_box(
             draw,
             spec.text,
@@ -578,7 +599,7 @@ def _compose_official_card(
             dark_bg=False,
         )
         if spec.race:
-            rf = ImageFont.truetype(fp, 21)
+            rf = load_title_font(23, fp)
             draw.text(
                 (_CX + 6, 586 + _Y_SHIFT),
                 fit_text(draw, spec.race, rf, 170),
@@ -586,7 +607,7 @@ def _compose_official_card(
                 anchor="mm",
                 fill="#ffffff",
                 stroke_width=3,
-                stroke_fill="#120b06",
+                stroke_fill="#000000",
             )
 
     elif ctype == "spell":
@@ -595,17 +616,17 @@ def _compose_official_card(
             _paste_centered(card, _load_asset("materials/spell-rarity-mask.png"), 0, 379)
             _paste_centered(card, _load_asset(f"materials/rarity-{rslug}.png"), 0, 390)
         _paste_centered(card, _load_asset("materials/spell-name.png"), 0, 316)
-        _paste_centered(card, _load_asset("materials/cost-crystal.png"), -160, 60)
+        _paste_centered(card, mana_crystal, -160, 58)
         if spec.race:
             _paste_centered(card, _load_asset("materials/spell-kind.png"), 0, -21)
         if rslug == "legendary":
             _paste_centered(card, _load_asset("materials/spell-dragon.png"), 68, 49)
 
         _draw_ribbon_title(
-            card, spec.name, fp, center_x=_CX, base_y=360 + _Y_SHIFT, max_width=296, curve_mode="spell"
+            card, spec.name, fp, center_x=_CX, base_y=362 + _Y_SHIFT, max_width=296, curve_mode="spell"
         )
         draw = ImageDraw.Draw(card)
-        _draw_hs_number(draw, _CX - 160, 111 + _Y_SHIFT, spec.cost, fp, size=56)
+        _draw_hs_number(draw, _CX - 160, 111 + _Y_SHIFT, spec.cost, fp, size=94)
         _draw_description_box(
             draw,
             spec.text,
@@ -617,7 +638,7 @@ def _compose_official_card(
             dark_bg=False,
         )
         if spec.race:
-            rf = ImageFont.truetype(fp, 21)
+            rf = load_title_font(23, fp)
             draw.text(
                 (_CX, 578 + _Y_SHIFT),
                 fit_text(draw, spec.race, rf, 170),
@@ -625,7 +646,7 @@ def _compose_official_card(
                 anchor="mm",
                 fill="#ffffff",
                 stroke_width=3,
-                stroke_fill="#120b06",
+                stroke_fill="#000000",
             )
 
     elif ctype == "weapon":
@@ -634,7 +655,7 @@ def _compose_official_card(
             _paste_centered(card, _load_asset("materials/weapon-rarity-mask.png"), 1, 364)
             _paste_centered(card, _load_asset(f"materials/rarity-{rslug}.png"), 1, 384)
         _paste_centered(card, _load_asset("materials/weapon-name.png"), 0, 323)
-        _paste_centered(card, _load_asset("materials/cost-crystal.png"), -160, 60)
+        _paste_centered(card, mana_crystal, -160, 58)
         _paste_centered(card, _load_asset("materials/weapon-attack.png"), -160, 530)
         _paste_centered(card, _load_asset("materials/weapon-durability.png"), 158, 525)
         if spec.race:
@@ -643,12 +664,12 @@ def _compose_official_card(
             _paste_centered(card, _load_asset("materials/weapon-dragon.png"), 51, 32)
 
         _draw_ribbon_title(
-            card, spec.name, fp, center_x=_CX, base_y=354 + _Y_SHIFT, max_width=292, curve_mode="flat"
+            card, spec.name, fp, center_x=_CX, base_y=356 + _Y_SHIFT, max_width=292, curve_mode="flat"
         )
         draw = ImageDraw.Draw(card)
-        _draw_hs_number(draw, _CX - 160, 111 + _Y_SHIFT, spec.cost, fp, size=56)
-        _draw_hs_number(draw, _CX - 160, 579 + _Y_SHIFT, spec.attack if spec.attack is not None else 1, fp, size=50)
-        _draw_hs_number(draw, _CX + 157, 578 + _Y_SHIFT, spec.health if spec.health is not None else 2, fp, size=50)
+        _draw_hs_number(draw, _CX - 160, 111 + _Y_SHIFT, spec.cost, fp, size=94)
+        _draw_hs_number(draw, _CX - 160, 579 + _Y_SHIFT, spec.attack if spec.attack is not None else 1, fp, size=86)
+        _draw_hs_number(draw, _CX + 157, 578 + _Y_SHIFT, spec.health if spec.health is not None else 2, fp, size=86)
         _draw_description_box(
             draw,
             spec.text,
@@ -660,7 +681,7 @@ def _compose_official_card(
             dark_bg=True,
         )
         if spec.race:
-            rf = ImageFont.truetype(fp, 20)
+            rf = load_title_font(22, fp)
             draw.text(
                 (_CX, 574 + _Y_SHIFT),
                 fit_text(draw, spec.race, rf, 160),
@@ -668,7 +689,7 @@ def _compose_official_card(
                 anchor="mm",
                 fill="#ffffff",
                 stroke_width=3,
-                stroke_fill="#120b06",
+                stroke_fill="#000000",
             )
 
     elif ctype == "hero":
@@ -677,17 +698,17 @@ def _compose_official_card(
             _paste_centered(card, _load_asset("materials/hero-rarity-mask.png"), 0, 369)
             _paste_centered(card, _load_asset(f"materials/rarity-{rslug}.png"), -2, 381)
         _paste_centered(card, _load_asset("materials/hero-name.png"), 0, 316)
-        _paste_centered(card, _load_asset("materials/cost-crystal.png"), -160, 60)
+        _paste_centered(card, mana_crystal, -160, 58)
         _paste_centered(card, _load_asset("materials/armor.png"), 156, 528)
         if rslug == "legendary":
             _paste_centered(card, _load_asset("materials/hero-dragon.png"), 45, 12)
 
         _draw_ribbon_title(
-            card, spec.name, fp, center_x=_CX, base_y=360 + _Y_SHIFT, max_width=292, curve_mode="hero"
+            card, spec.name, fp, center_x=_CX, base_y=362 + _Y_SHIFT, max_width=292, curve_mode="hero"
         )
         draw = ImageDraw.Draw(card)
-        _draw_hs_number(draw, _CX - 160, 111 + _Y_SHIFT, spec.cost, fp, size=56)
-        _draw_hs_number(draw, _CX + 156, 579 + _Y_SHIFT, spec.health if spec.health is not None else 5, fp, size=50)
+        _draw_hs_number(draw, _CX - 160, 111 + _Y_SHIFT, spec.cost, fp, size=94)
+        _draw_hs_number(draw, _CX + 156, 579 + _Y_SHIFT, spec.health if spec.health is not None else 5, fp, size=86)
         _draw_description_box(
             draw,
             spec.text,
@@ -705,17 +726,17 @@ def _compose_official_card(
             _paste_centered(card, _load_asset("materials/location-rarity-mask.png"), 0, 391)
             _paste_centered(card, _load_asset(f"materials/rarity-{rslug}.png"), -1, 393)
         _paste_centered(card, _load_asset("materials/location-name.png"), 7, 325)
-        _paste_centered(card, _load_asset("materials/cost-crystal.png"), -160, 69)
+        _paste_centered(card, mana_crystal, -160, 67)
         _paste_centered(card, _load_asset("materials/weapon-durability.png"), 163, 525)
         if rslug == "legendary":
             _paste_centered(card, _load_asset("materials/location-dragon.png"), 65, -5)
 
         _draw_ribbon_title(
-            card, spec.name, fp, center_x=_CX + 4, base_y=364 + _Y_SHIFT, max_width=296, curve_mode="location"
+            card, spec.name, fp, center_x=_CX + 4, base_y=366 + _Y_SHIFT, max_width=296, curve_mode="location"
         )
         draw = ImageDraw.Draw(card)
-        _draw_hs_number(draw, _CX - 160, 120 + _Y_SHIFT, spec.cost, fp, size=56)
-        _draw_hs_number(draw, _CX + 162, 578 + _Y_SHIFT, spec.health if spec.health is not None else 3, fp, size=50)
+        _draw_hs_number(draw, _CX - 160, 120 + _Y_SHIFT, spec.cost, fp, size=94)
+        _draw_hs_number(draw, _CX + 162, 578 + _Y_SHIFT, spec.health if spec.health is not None else 3, fp, size=86)
         _draw_description_box(
             draw,
             spec.text,

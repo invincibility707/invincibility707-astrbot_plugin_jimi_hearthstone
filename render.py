@@ -9,6 +9,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from .deck_names import CLASSES
 from .hearthstone_data import INITIAL_HEROES, Card, Deck
+from .hs_fonts import draw_hs_stat_number, load_mana_crystal
 
 RARITY_COLORS = {
     "RARE": "#84c3ff",
@@ -102,7 +103,7 @@ def trim_tile_padding(art):
 def draw_card(image, x, y, width, item, card, tiles, fonts):
     card_id, count = item
     name_font, number_font, large_number_font = fonts
-    row = Image.new("RGB", (width, CARD_HEIGHT), "#252220")
+    row = Image.new("RGBA", (width, CARD_HEIGHT), "#252220")
     draw = ImageDraw.Draw(row)
     art = open_art(tiles.get(card.id)) if card else None
     if art is not None:
@@ -125,35 +126,42 @@ def draw_card(image, x, y, width, item, card, tiles, fonts):
     )
 
     center_y = CARD_HEIGHT // 2 + 1
-    draw.polygon(
-        [(29, 8), (42, 14), (49, 28), (42, 43), (29, 50), (16, 43), (9, 28), (16, 14)],
-        fill="#16365b",
-        outline="#668bb0",
-        width=2,
-    )
-    draw.polygon(
-        [
-            (29, 10),
-            (40, 15),
-            (45, 27),
-            (38, 22),
-            (29, 15),
-            (18, 21),
-            (13, 29),
-            (18, 15),
-        ],
-        fill="#4284bc",
-    )
+    crystal = load_mana_crystal((46, 48))
+    if crystal is not None:
+        row.alpha_composite(crystal, (6, (CARD_HEIGHT - crystal.height) // 2))
+        draw = ImageDraw.Draw(row)
+    else:
+        draw.polygon(
+            [(29, 8), (42, 14), (49, 28), (42, 43), (29, 50), (16, 43), (9, 28), (16, 14)],
+            fill="#16365b",
+            outline="#668bb0",
+            width=2,
+        )
+        draw.polygon(
+            [
+                (29, 10),
+                (40, 15),
+                (45, 27),
+                (38, 22),
+                (29, 15),
+                (18, 21),
+                (13, 29),
+                (18, 15),
+            ],
+            fill="#4284bc",
+        )
     cost = str(card.cost) if card and card.cost is not None else "?"
-    cost_font = large_number_font if len(cost) == 1 else number_font
-    draw.text(
-        (29, center_y),
+    draw_hs_stat_number(
+        draw,
+        29,
+        CARD_HEIGHT / 2.0,
         cost,
-        font=cost_font,
-        anchor="mm",
-        fill="#f7faff",
-        stroke_width=1,
-        stroke_fill="#0e2236",
+        size=32,
+        stroke_width=3,
+        fill="#ffffff",
+        stroke_fill="#000000",
+        shadow_offset=(0, 1),
+        fallback_path=getattr(large_number_font, "path", ""),
     )
     name = card.name if card else f"未知卡牌 #{card_id}"
     name = fit_text(draw, name, name_font, width - COUNT_WIDTH - 76)
@@ -166,16 +174,19 @@ def draw_card(image, x, y, width, item, card, tiles, fonts):
         stroke_width=1,
         stroke_fill="#1a1715",
     )
-    draw.text(
-        (width - COUNT_WIDTH // 2, center_y),
+    draw_hs_stat_number(
+        draw,
+        width - COUNT_WIDTH / 2.0,
+        CARD_HEIGHT / 2.0,
         str(count),
-        font=large_number_font,
-        anchor="mm",
+        size=30,
+        stroke_width=2,
         fill="#ffda64",
-        stroke_width=1,
-        stroke_fill="#2c1d10",
+        stroke_fill="#1f1308",
+        shadow_offset=(0, 1),
+        fallback_path=getattr(large_number_font, "path", ""),
     )
-    image.paste(row, (x, y))
+    image.paste(row.convert("RGB"), (x, y))
 
 
 def draw_header(image, deck, catalog, tiles, total, font, small_font):

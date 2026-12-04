@@ -60,7 +60,7 @@ def _menu_sections(settings: Settings) -> List[Tuple[str, str, List[Tuple[str, s
 
 
 def format_help_menu_text(settings: Settings) -> str:
-    lines = ["基米炉石传说助手 v2.0.0"]
+    lines = ["基米炉石传说助手 v2.0.1"]
     for title, _, items in _menu_sections(settings):
         lines.append(f"\n【{title}】")
         for cmd, desc in items:
@@ -114,7 +114,7 @@ def render_help_menu(settings: Settings, font_file: str = "") -> bytes:
         width=1,
     )
     draw.text(
-        (width - pad - 70, 53), "v2.0.0", font=sub_font, anchor="mm", fill="#ffc178"
+        (width - pad - 70, 53), "v2.0.1", font=sub_font, anchor="mm", fill="#ffc178"
     )
     draw.text(
         (pad + 24, 84),

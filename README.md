@@ -68,5 +68,5 @@ AstrBot 插件，提供以下命令：
 
 ## 数据来源
 
-卡牌目录和单卡图来自 [HearthstoneJSON](https://hearthstonejson.com/)，近期卡组来自 [Hearthstone-Decks.net](https://hearthstone-decks.net/)，DIY 造卡与真假炉石卡的仿官方炉石卡框素材基于 [CardForge](https://github.com/Vincent-the-gamer/cardforge)（MIT 协议）优化内置。衍生卡根据目录里的明确关系、卡牌 ID 和已知例外识别，覆盖范围取决于上游目录。卡组榜按来源站点的 UTC 发布时间过滤，并在回复中显示北京时间。两项服务均为公开接口，插件只在收到命令时请求并使用内存缓存，不保存用户消息或卡组代码。
+卡牌目录和单卡图来自 [HearthstoneJSON](https://hearthstonejson.com/)，近期卡组来自 [Hearthstone-Decks.net](https://hearthstone-decks.net/)，DIY 造卡与真假炉石卡的仿官方炉石卡框及配套字体基于 [CardForge](https://github.com/Vincent-the-gamer/cardforge)（MIT 协议）优化内置。衍生卡根据目录里的明确关系、卡牌 ID 和已知例外识别，覆盖范围取决于上游目录。卡组榜按来源站点的 UTC 发布时间过滤，并在回复中显示北京时间。两项服务均为公开接口，插件只在收到命令时请求并使用内存缓存，不保存用户消息或卡组代码。
 

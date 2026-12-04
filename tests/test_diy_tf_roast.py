@@ -365,6 +365,31 @@ class TestDiyTrueFalseRoast(unittest.IsolatedAsyncioTestCase):
 
             await plugin.terminate()
 
+    def test_hs_fonts_and_deck_mana_crystal_render(self):
+        from astrbot_plugin_jimi_hearthstone.hs_fonts import (
+            load_belwe_font,
+            load_body_font,
+            load_mana_crystal,
+            load_title_font,
+        )
+        from astrbot_plugin_jimi_hearthstone.render import render_deck
+
+        self.assertIsNotNone(load_mana_crystal((46, 48)))
+        self.assertEqual(load_belwe_font(32).getname()[0], "Belwe Bd BT")
+        self.assertEqual(load_title_font(30).getname()[0], "AR LisuGB")
+        self.assertEqual(load_body_font(24).getname()[0], "BlizzardGlobal")
+
+        cat = _sample_catalog_for_v2()
+        deck = Deck(
+            title="法力水晶测试卡组",
+            cards=[(1001, 1), (1002, 1), (1003, 2), (1004, 2)],
+            heroes=[893],
+            format="狂野",
+            sideboards=[(1005, 1, 1001)],
+        )
+        png = render_deck(deck, cat, {})
+        self.assertTrue(png.startswith(b"\x89PNG"))
+
 
 if __name__ == "__main__":
     unittest.main()
