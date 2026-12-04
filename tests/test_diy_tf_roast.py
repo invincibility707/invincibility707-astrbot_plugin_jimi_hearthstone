@@ -366,11 +366,14 @@ class TestDiyTrueFalseRoast(unittest.IsolatedAsyncioTestCase):
             await plugin.terminate()
 
     def test_hs_fonts_and_deck_mana_crystal_render(self):
+        from PIL import Image as PILImage
         from astrbot_plugin_jimi_hearthstone.hs_fonts import (
+            draw_hs_stat_number,
             load_belwe_font,
             load_body_font,
             load_mana_crystal,
             load_title_font,
+            trim_artwork_letterbox,
         )
         from astrbot_plugin_jimi_hearthstone.render import render_deck
 
@@ -378,6 +381,17 @@ class TestDiyTrueFalseRoast(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(load_belwe_font(32).getname()[0], "Belwe Bd BT")
         self.assertEqual(load_title_font(30).getname()[0], "AR LisuGB")
         self.assertEqual(load_body_font(24).getname()[0], "BlizzardGlobal")
+
+        # Letterbox trimming removes white side strips cleanly
+        padded = PILImage.new("RGB", (256, 256), (255, 255, 255))
+        padded.paste(PILImage.new("RGB", (160, 256), (40, 80, 120)), (48, 0))
+        trimmed = trim_artwork_letterbox(padded)
+        self.assertLess(trimmed.width, 180)
+
+        # Borderless soft-shadow numeral rendering on RGBA canvas
+        canvas = PILImage.new("RGBA", (140, 140), (180, 140, 30, 255))
+        draw_hs_stat_number(canvas, 70, 70, 7, size=86, stroke_width=0, soft_shadow=True)
+        self.assertEqual(canvas.size, (140, 140))
 
         cat = _sample_catalog_for_v2()
         deck = Deck(

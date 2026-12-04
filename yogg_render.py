@@ -1,9 +1,12 @@
+import math
+from functools import lru_cache
 from io import BytesIO
-from typing import Optional, Tuple
+from typing import Dict, Optional, Tuple
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
-from .render import fit_text, font_path
+from .hs_fonts import trim_artwork_letterbox
+from .render import fit_text, font_path, open_art, trim_tile_padding
 from .yogg_sim import YoggDuelReport, YoggSoloReport
 
 TONE_STYLES = {
@@ -12,6 +15,87 @@ TONE_STYLES = {
     "chaos": ("#dfa0ff", "#2a1938", "#8f52c7"),
     "neutral": ("#9fb8d9", "#1a2230", "#495873"),
 }
+
+_ROW_BG_RGB = (21, 25, 38)  # #151926
+
+
+@lru_cache(maxsize=8)
+def _yogg_row_veil(art_w: int) -> Image.Image:
+    """Horizontal dark gradient veil: seamless fade-in on left, readable art middle, dark right edge."""
+    w = max(8, art_w)
+    veil = Image.new("RGBA", (w, 1))
+    r, g, b = _ROW_BG_RGB
+    pixels = []
+    denom = max(1, w - 1)
+    for x in range(w):
+        t = x / denom
+        if t < 0.30:
+            # Smooth cosine ease from opaque row bg (255) to translucent window (126).
+            k = 0.5 * (1.0 - math.cos(math.pi * (t / 0.30)))
+            alpha = int(round(255 - (255 - 126) * k))
+        elif t <= 0.76:
+            # Gentle darkening across middle so art stays vivid without overpowering long summaries.
+            k = (t - 0.30) / 0.46
+            alpha = int(round(126 + 16 * k))
+        else:
+            # Deepen under right-side status pill & HP snapshot for crisp contrast.
+            k = 0.5 * (1.0 - math.cos(math.pi * ((t - 0.76) / 0.24)))
+            alpha = int(round(142 + (212 - 142) * k))
+        pixels.append((r, g, b, max(0, min(255, alpha))))
+    veil.putdata(pixels)
+    return veil
+
+
+@lru_cache(maxsize=8)
+def _rounded_mask(w: int, h: int, radius: int) -> Image.Image:
+    mask = Image.new("L", (w, h), 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, w - 1, h - 1), radius=radius, fill=255)
+    return mask
+
+
+def _draw_spell_row_bg(
+    canvas: Image.Image,
+    x: int,
+    y: int,
+    w: int,
+    h: int,
+    *,
+    border_color: str,
+    raw_art: Optional[bytes],
+    radius: int = 10,
+):
+    """Draw a spell timeline row with optional right-anchored gradient-faded spell artwork."""
+    art = open_art(raw_art) if raw_art else None
+    if art is None:
+        draw = ImageDraw.Draw(canvas)
+        draw.rounded_rectangle(
+            (x, y, x + w, y + h),
+            radius=radius,
+            fill="#151926",
+            outline=border_color,
+            width=1,
+        )
+        return
+
+    row = Image.new("RGBA", (w, h), _ROW_BG_RGB + (255,))
+    art_w = min(w - 140, max(360, int(w * 0.62)))
+    cleaned = trim_tile_padding(art)
+    fitted = ImageOps.fit(
+        cleaned, (art_w, h), Image.Resampling.LANCZOS, centering=(0.5, 0.42)
+    ).convert("RGBA")
+    veil = _yogg_row_veil(art_w).resize((art_w, h), Image.Resampling.BILINEAR)
+    blended = Image.alpha_composite(fitted, veil)
+    row.paste(blended, (w - art_w, 0), blended)
+
+    mask = _rounded_mask(w, h, radius)
+    canvas.paste(row.convert("RGB"), (x, y), mask)
+    draw = ImageDraw.Draw(canvas)
+    draw.rounded_rectangle(
+        (x, y, x + w, y + h),
+        radius=radius,
+        outline=border_color,
+        width=1,
+    )
 
 
 def _paste_round_avatar(
@@ -28,8 +112,9 @@ def _paste_round_avatar(
     if raw:
         try:
             with Image.open(BytesIO(raw)) as src:
+                trimmed = trim_artwork_letterbox(src)
                 avatar = ImageOps.fit(
-                    src.convert("RGB"), (size, size), Image.Resampling.LANCZOS
+                    trimmed, (size, size), Image.Resampling.LANCZOS, centering=(0.5, 0.36)
                 )
         except (OSError, Image.DecompressionBombError):
             avatar = None
@@ -76,6 +161,7 @@ def render_yogg_solo_report(
     report: YoggSoloReport,
     yogg_art: Optional[bytes] = None,
     font_file: str = "",
+    spell_tiles: Optional[Dict[str, bytes]] = None,
 ) -> bytes:
     fp = font_path(font_file)
     title_font = ImageFont.truetype(fp, 32)
@@ -86,6 +172,7 @@ def render_yogg_solo_report(
 
     width = 860
     pad = 26
+    row_w = width - pad * 2
     header_h = 192
     row_h = 64
     footer_h = 128
@@ -126,17 +213,22 @@ def render_yogg_solo_report(
     _draw_hp_bar(draw, tx, 114, bar_w, 34, report.self_hp, report.self_armor, "导演", sub_font)
     _draw_hp_bar(draw, tx + bar_w + 16, 114, bar_w, 34, report.enemy_hp, report.enemy_armor, "对手", sub_font)
 
-    # Cast timeline rows
+    # Cast timeline rows with gradient spell artwork backgrounds
+    tiles = spell_tiles or {}
     y = header_h + 4
     for log in report.logs:
         fg, bg, border = TONE_STYLES.get(log.tone, TONE_STYLES["neutral"])
-        draw.rounded_rectangle(
-            (pad, y, width - pad, y + row_h),
+        _draw_spell_row_bg(
+            image,
+            pad,
+            y,
+            row_w,
+            row_h,
+            border_color=border,
+            raw_art=tiles.get(log.spell_id) if log.spell_id else None,
             radius=10,
-            fill="#151926",
-            outline=border,
-            width=1,
         )
+        draw = ImageDraw.Draw(image)
         # Tag pill on right
         tw = int(draw.textlength(log.tag, font=badge_font)) + 18
         tx_pill = width - pad - 14 - tw
@@ -155,20 +247,26 @@ def render_yogg_solo_report(
             (pad + 16, y + 10),
             fit_text(draw, head, row_title_font, tx_pill - pad - 28),
             font=row_title_font,
-            fill="#f5efe6",
+            fill="#f7f2ea",
+            stroke_width=1,
+            stroke_fill="#0d101b",
         )
         draw.text(
             (pad + 16, y + 38),
             fit_text(draw, log.summary, row_body_font, width - pad * 2 - 140),
             font=row_body_font,
-            fill="#b6c2d6",
+            fill="#d2dcf0",
+            stroke_width=1,
+            stroke_fill="#0d101b",
         )
         draw.text(
             (width - pad - 16, y + 40),
             log.hp_snapshot,
             font=badge_font,
             anchor="ra",
-            fill="#8d9ab2",
+            fill="#c3cee3",
+            stroke_width=1,
+            stroke_fill="#0d101b",
         )
         y += row_h + 8
 
@@ -203,6 +301,7 @@ def render_yogg_duel_report(
     p1_avatar: Optional[bytes] = None,
     p2_avatar: Optional[bytes] = None,
     font_file: str = "",
+    spell_tiles: Optional[Dict[str, bytes]] = None,
 ) -> bytes:
     fp = font_path(font_file)
     title_font = ImageFont.truetype(fp, 30)
@@ -213,6 +312,7 @@ def render_yogg_duel_report(
 
     width = 880
     pad = 26
+    row_w = width - pad * 2
     header_h = 204
     row_h = 62
     footer_h = 132
@@ -257,20 +357,25 @@ def render_yogg_duel_report(
         fill="#a7b3cc",
     )
 
-    # Battle timeline
+    # Battle timeline with gradient spell artwork backgrounds
+    tiles = spell_tiles or {}
     y = header_h + 4
     for log in report.logs:
         is_p1 = log.actor == "P1"
         side_color = "#5eb3ff" if is_p1 else "#ff7b89"
         actor_name = report.p1_name if is_p1 else report.p2_name
         fg, bg, border = TONE_STYLES.get(log.tone, TONE_STYLES["neutral"])
-        draw.rounded_rectangle(
-            (pad, y, width - pad, y + row_h),
+        _draw_spell_row_bg(
+            image,
+            pad,
+            y,
+            row_w,
+            row_h,
+            border_color="#30384c",
+            raw_art=tiles.get(log.spell_id) if log.spell_id else None,
             radius=10,
-            fill="#151926",
-            outline="#30384c",
-            width=1,
         )
+        draw = ImageDraw.Draw(image)
         draw.rectangle((pad + 1, y + 6, pad + 6, y + row_h - 6), fill=side_color)
 
         tw = int(draw.textlength(log.tag, font=badge_font)) + 18
@@ -289,13 +394,17 @@ def render_yogg_duel_report(
             (pad + 18, y + 9),
             fit_text(draw, head, row_title_font, tx_pill - pad - 30),
             font=row_title_font,
-            fill="#f5efe6",
+            fill="#f7f2ea",
+            stroke_width=1,
+            stroke_fill="#0d101b",
         )
         draw.text(
             (pad + 18, y + 36),
             fit_text(draw, log.summary, row_body_font, width - pad * 2 - 40),
             font=row_body_font,
-            fill="#b6c2d6",
+            fill="#d2dcf0",
+            stroke_width=1,
+            stroke_fill="#0d101b",
         )
         y += row_h + 8
 

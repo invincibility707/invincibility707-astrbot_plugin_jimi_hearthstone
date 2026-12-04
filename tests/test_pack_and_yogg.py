@@ -269,19 +269,37 @@ class TestPackAndYogg(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(r_nether.ended_early)
         self.assertEqual(r_nether.actual_spells, 1)
 
-        # Full mixed solo + render
+        # Full mixed solo + render with spell tiles and white-letterboxed avatar
         solo = simulate_yogg_solo(spells, requested_spells=12, player_name="导演", rng=random.Random(42))
-        yogg_art = make_test_jpeg((60, 40, 90), (256, 256))
-        solo_png = render_yogg_solo_report(solo, yogg_art)
-        self.assertTrue(solo_png.startswith(b"\x89PNG"))
+        self.assertTrue(all(log.spell_id for log in solo.logs))
 
-        # Full PVP duel + render
+        # Construct a 256x256 JPEG with 48px solid white left/right bars like HearthstoneJSON OG_134
+        from io import BytesIO
+        from PIL import Image as PILImage
+        padded_art = PILImage.new("RGB", (256, 256), (255, 255, 255))
+        padded_art.paste(PILImage.new("RGB", (160, 256), (30, 95, 55)), (48, 0))
+        buf = BytesIO()
+        padded_art.save(buf, format="JPEG", quality=92)
+        yogg_art = buf.getvalue()
+
+        tile_png = make_test_png((170, 75, 45), (256, 59))
+        spell_tiles = {s.id: tile_png for s in spells}
+        solo_png = render_yogg_solo_report(solo, yogg_art, spell_tiles=spell_tiles)
+        self.assertTrue(solo_png.startswith(b"\x89PNG"))
+        # Verify top-left avatar interior edge (pad+18+6, 38+48) is green, NOT white letterbox!
+        with PILImage.open(BytesIO(solo_png)) as rendered:
+            r_px, g_px, b_px = rendered.getpixel((26 + 18 + 6, 38 + 48))
+            self.assertLess(r_px, 120)
+            self.assertGreater(g_px, r_px)
+
+        # Full PVP duel + render with spell tiles
         duel = simulate_yogg_duel(spells, "张三", "李四", rng=random.Random(99))
         self.assertIn(duel.winner, {"p1", "p2", "draw"})
         self.assertGreater(duel.total_spells, 0)
+        self.assertTrue(all(log.spell_id for log in duel.logs))
         av1 = make_test_jpeg((140, 70, 70), (200, 200))
         av2 = make_test_jpeg((70, 90, 150), (200, 200))
-        duel_png = render_yogg_duel_report(duel, av1, av2)
+        duel_png = render_yogg_duel_report(duel, av1, av2, spell_tiles=spell_tiles)
         self.assertTrue(duel_png.startswith(b"\x89PNG"))
 
         # End-to-end /下傻龙 and /傻龙决斗 with @ target skipping bot self ID
@@ -296,11 +314,15 @@ class TestPackAndYogg(unittest.IsolatedAsyncioTestCase):
             async def fake_art(cid, resolution=256):
                 return yogg_art
 
+            async def fake_tiles(ids):
+                return {cid: tile_png for cid in ids}
+
             async def fake_avatar(qq):
                 return av1 if qq else None
 
             plugin.data.catalog = fake_cat
             plugin.data.card_artwork = fake_art
+            plugin.data.tiles = fake_tiles
             plugin.data.fetch_avatar = fake_avatar
 
             ev_solo = FakeEvent("/下傻龙 8", sender_id="u1", sender_name="张三")

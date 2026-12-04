@@ -1,6 +1,6 @@
 import random
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from .guess_card import EXCLUDED_GUESS_SETS
@@ -38,6 +38,7 @@ class YoggCastLog:
     tag: str
     tone: str  # "good" | "bad" | "chaos" | "neutral"
     hp_snapshot: str = ""
+    spell_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -187,6 +188,23 @@ def _cast_one_spell(
     step_no: int,
 ) -> Tuple[YoggCastLog, bool]:
     """Execute one real Hearthstone spell under Yogg chaos rules. Returns (log, yogg_still_alive)."""
+    log, alive = _cast_one_spell_body(
+        spell, caster, opponent, yogg_alive, rng, actor_label, step_no
+    )
+    if not log.spell_id and spell.id:
+        log = replace(log, spell_id=spell.id)
+    return log, alive
+
+
+def _cast_one_spell_body(
+    spell: Card,
+    caster: _SideState,
+    opponent: _SideState,
+    yogg_alive: bool,
+    rng: random.Random,
+    actor_label: str,
+    step_no: int,
+) -> Tuple[YoggCastLog, bool]:
     text = _clean_text(spell)
     name = spell.name
     cost = spell.cost if spell.cost is not None else 0

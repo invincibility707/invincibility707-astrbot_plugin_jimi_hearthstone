@@ -14,6 +14,7 @@ from .hs_fonts import (
     load_body_font,
     load_mana_crystal,
     load_title_font,
+    trim_artwork_letterbox,
 )
 from .render import fit_text, font_path
 
@@ -186,64 +187,7 @@ def _portrait_hole_mask(card_type_slug: str, class_slug: str) -> Tuple[Image.Ima
 
 
 def _trim_letterbox(img: Image.Image) -> Image.Image:
-    """Trim uniform white/black/flat letterbox borders (common in 512px Hearthstone art)."""
-    rgb = img.convert("RGB")
-    w, h = rgb.size
-    if w < 32 or h < 32:
-        return rgb
-    px = rgb.load()
-
-    def _col_uniform(x: int, ref: Tuple[int, int, int]) -> bool:
-        step = max(1, h // 48)
-        for y in range(0, h, step):
-            r, g, b = px[x, y]
-            if abs(r - ref[0]) + abs(g - ref[1]) + abs(b - ref[2]) > 42:
-                return False
-        return True
-
-    def _row_uniform(y: int, ref: Tuple[int, int, int]) -> bool:
-        step = max(1, w // 48)
-        for x in range(0, w, step):
-            r, g, b = px[x, y]
-            if abs(r - ref[0]) + abs(g - ref[1]) + abs(b - ref[2]) > 42:
-                return False
-        return True
-
-    max_x = int(w * 0.28)
-    max_y = int(h * 0.22)
-
-    left = 0
-    l_ref = px[0, h // 2]
-    while left < max_x and _col_uniform(left, l_ref):
-        left += 1
-
-    right = w - 1
-    r_ref = px[w - 1, h // 2]
-    while (w - 1 - right) < max_x and _col_uniform(right, r_ref):
-        right -= 1
-
-    top = 0
-    t_ref = px[w // 2, 0]
-    while top < max_y and _row_uniform(top, t_ref):
-        top += 1
-
-    bottom = h - 1
-    b_ref = px[w // 2, h - 1]
-    while (h - 1 - bottom) < max_y and _row_uniform(bottom, b_ref):
-        bottom -= 1
-
-    if left > 2:
-        left = min(left + 2, max_x)
-    if right < w - 3:
-        right = max(right - 2, w - 1 - max_x)
-    if top > 2:
-        top = min(top + 2, max_y)
-    if bottom < h - 3:
-        bottom = max(bottom - 2, h - 1 - max_y)
-
-    if right - left >= int(w * 0.45) and bottom - top >= int(h * 0.45):
-        return rgb.crop((left, top, right + 1, bottom + 1))
-    return rgb
+    return trim_artwork_letterbox(img)
 
 
 def _clean_flavor(raw: str) -> str:
@@ -458,7 +402,7 @@ def _draw_ribbon_title(
 
 
 def _draw_hs_number(
-    draw: ImageDraw.ImageDraw,
+    canvas: Image.Image,
     cx: float,
     cy: float,
     value: int,
@@ -466,15 +410,17 @@ def _draw_hs_number(
     size: int = 86,
 ):
     draw_hs_stat_number(
-        draw,
+        canvas,
         cx,
         cy,
         value,
         size=size,
-        stroke_width=5,
+        stroke_width=0,
         fill="#ffffff",
-        stroke_fill="#000000",
-        shadow_offset=(0, 3),
+        soft_shadow=True,
+        soft_shadow_alpha=115,
+        soft_shadow_radius=2.2,
+        shadow_offset=(0, 2),
         fallback_path=fp,
     )
 
@@ -584,10 +530,10 @@ def _compose_official_card(
         _draw_ribbon_title(
             card, spec.name, fp, center_x=_CX + 2, base_y=356 + _Y_SHIFT, max_width=292, curve_mode="minion"
         )
+        _draw_hs_number(card, _CX - 160, 111 + _Y_SHIFT, spec.cost, fp, size=94)
+        _draw_hs_number(card, _CX - 160, 578 + _Y_SHIFT, spec.attack if spec.attack is not None else 0, fp, size=86)
+        _draw_hs_number(card, _CX + 157, 578 + _Y_SHIFT, spec.health if spec.health is not None else 1, fp, size=86)
         draw = ImageDraw.Draw(card)
-        _draw_hs_number(draw, _CX - 160, 111 + _Y_SHIFT, spec.cost, fp, size=94)
-        _draw_hs_number(draw, _CX - 160, 578 + _Y_SHIFT, spec.attack if spec.attack is not None else 0, fp, size=86)
-        _draw_hs_number(draw, _CX + 157, 578 + _Y_SHIFT, spec.health if spec.health is not None else 1, fp, size=86)
         _draw_description_box(
             draw,
             spec.text,
@@ -625,8 +571,8 @@ def _compose_official_card(
         _draw_ribbon_title(
             card, spec.name, fp, center_x=_CX, base_y=362 + _Y_SHIFT, max_width=296, curve_mode="spell"
         )
+        _draw_hs_number(card, _CX - 160, 111 + _Y_SHIFT, spec.cost, fp, size=94)
         draw = ImageDraw.Draw(card)
-        _draw_hs_number(draw, _CX - 160, 111 + _Y_SHIFT, spec.cost, fp, size=94)
         _draw_description_box(
             draw,
             spec.text,
@@ -666,10 +612,10 @@ def _compose_official_card(
         _draw_ribbon_title(
             card, spec.name, fp, center_x=_CX, base_y=356 + _Y_SHIFT, max_width=292, curve_mode="flat"
         )
+        _draw_hs_number(card, _CX - 160, 111 + _Y_SHIFT, spec.cost, fp, size=94)
+        _draw_hs_number(card, _CX - 160, 579 + _Y_SHIFT, spec.attack if spec.attack is not None else 1, fp, size=86)
+        _draw_hs_number(card, _CX + 157, 578 + _Y_SHIFT, spec.health if spec.health is not None else 2, fp, size=86)
         draw = ImageDraw.Draw(card)
-        _draw_hs_number(draw, _CX - 160, 111 + _Y_SHIFT, spec.cost, fp, size=94)
-        _draw_hs_number(draw, _CX - 160, 579 + _Y_SHIFT, spec.attack if spec.attack is not None else 1, fp, size=86)
-        _draw_hs_number(draw, _CX + 157, 578 + _Y_SHIFT, spec.health if spec.health is not None else 2, fp, size=86)
         _draw_description_box(
             draw,
             spec.text,
@@ -706,9 +652,9 @@ def _compose_official_card(
         _draw_ribbon_title(
             card, spec.name, fp, center_x=_CX, base_y=362 + _Y_SHIFT, max_width=292, curve_mode="hero"
         )
+        _draw_hs_number(card, _CX - 160, 111 + _Y_SHIFT, spec.cost, fp, size=94)
+        _draw_hs_number(card, _CX + 156, 579 + _Y_SHIFT, spec.health if spec.health is not None else 5, fp, size=86)
         draw = ImageDraw.Draw(card)
-        _draw_hs_number(draw, _CX - 160, 111 + _Y_SHIFT, spec.cost, fp, size=94)
-        _draw_hs_number(draw, _CX + 156, 579 + _Y_SHIFT, spec.health if spec.health is not None else 5, fp, size=86)
         _draw_description_box(
             draw,
             spec.text,
@@ -734,9 +680,9 @@ def _compose_official_card(
         _draw_ribbon_title(
             card, spec.name, fp, center_x=_CX + 4, base_y=366 + _Y_SHIFT, max_width=296, curve_mode="location"
         )
+        _draw_hs_number(card, _CX - 160, 120 + _Y_SHIFT, spec.cost, fp, size=94)
+        _draw_hs_number(card, _CX + 162, 578 + _Y_SHIFT, spec.health if spec.health is not None else 3, fp, size=86)
         draw = ImageDraw.Draw(card)
-        _draw_hs_number(draw, _CX - 160, 120 + _Y_SHIFT, spec.cost, fp, size=94)
-        _draw_hs_number(draw, _CX + 162, 578 + _Y_SHIFT, spec.health if spec.health is not None else 3, fp, size=86)
         _draw_description_box(
             draw,
             spec.text,

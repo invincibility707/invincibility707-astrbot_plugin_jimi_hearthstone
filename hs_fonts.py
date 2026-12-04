@@ -3,9 +3,9 @@ import zlib
 from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Optional, Tuple, Union
 
-from PIL import Image, ImageDraw, ImageEnhance, ImageFont
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont
 
 _ASSETS_DIR = Path(__file__).resolve().parent / "assets"
 _FONTS_DIR = _ASSETS_DIR / "fonts"
@@ -135,8 +135,69 @@ def load_mana_crystal(
         return None
 
 
+def trim_artwork_letterbox(img: Image.Image) -> Image.Image:
+    """Trim uniform white/black/flat letterbox borders (common in HearthstoneJSON 256x/512x art)."""
+    rgb = img.convert("RGB")
+    w, h = rgb.size
+    if w < 32 or h < 32:
+        return rgb
+    px = rgb.load()
+
+    def _col_uniform(x: int, ref: Tuple[int, int, int]) -> bool:
+        step = max(1, h // 48)
+        for y in range(0, h, step):
+            r, g, b = px[x, y]
+            if abs(r - ref[0]) + abs(g - ref[1]) + abs(b - ref[2]) > 42:
+                return False
+        return True
+
+    def _row_uniform(y: int, ref: Tuple[int, int, int]) -> bool:
+        step = max(1, w // 48)
+        for x in range(0, w, step):
+            r, g, b = px[x, y]
+            if abs(r - ref[0]) + abs(g - ref[1]) + abs(b - ref[2]) > 42:
+                return False
+        return True
+
+    max_x = int(w * 0.28)
+    max_y = int(h * 0.22)
+
+    left = 0
+    l_ref = px[0, h // 2]
+    while left < max_x and _col_uniform(left, l_ref):
+        left += 1
+
+    right = w - 1
+    r_ref = px[w - 1, h // 2]
+    while (w - 1 - right) < max_x and _col_uniform(right, r_ref):
+        right -= 1
+
+    top = 0
+    t_ref = px[w // 2, 0]
+    while top < max_y and _row_uniform(top, t_ref):
+        top += 1
+
+    bottom = h - 1
+    b_ref = px[w // 2, h - 1]
+    while (h - 1 - bottom) < max_y and _row_uniform(bottom, b_ref):
+        bottom -= 1
+
+    if left > 2:
+        left = min(left + 2, max_x)
+    if right < w - 3:
+        right = max(right - 2, w - 1 - max_x)
+    if top > 2:
+        top = min(top + 2, max_y)
+    if bottom < h - 3:
+        bottom = max(bottom - 2, h - 1 - max_y)
+
+    if right - left >= int(w * 0.45) and bottom - top >= int(h * 0.45):
+        return rgb.crop((left, top, right + 1, bottom + 1))
+    return rgb
+
+
 def draw_hs_stat_number(
-    draw: ImageDraw.ImageDraw,
+    target: Union[ImageDraw.ImageDraw, Image.Image],
     cx: float,
     cy: float,
     value: object,
@@ -146,6 +207,9 @@ def draw_hs_stat_number(
     fill: str = "#ffffff",
     stroke_fill: str = "#000000",
     shadow_offset: Tuple[int, int] = (0, 2),
+    soft_shadow: bool = False,
+    soft_shadow_alpha: int = 115,
+    soft_shadow_radius: float = 2.2,
     fallback_path: str = "",
 ):
     """Draw a Hearthstone Belwe Bold numeral optically centered by glyph ink bbox."""
@@ -155,8 +219,46 @@ def draw_hs_stat_number(
     x0, y0, x1, y1 = font.getbbox(text)
     tx = cx - (x0 + x1) / 2.0
     ty = cy - (y0 + y1) / 2.0
-
     sx, sy = shadow_offset
+
+    if isinstance(target, Image.Image):
+        if soft_shadow and target.mode == "RGBA":
+            pad = max(12, int(soft_shadow_radius * 4) + 6)
+            gw = max(1, x1 - x0)
+            gh = max(1, y1 - y0)
+            tile = Image.new("RGBA", (gw + pad * 2, gh + pad * 2), (0, 0, 0, 0))
+            td = ImageDraw.Draw(tile)
+            td.text(
+                (pad - x0, pad - y0),
+                text,
+                font=font,
+                fill=(0, 0, 0, soft_shadow_alpha),
+            )
+            tile = tile.filter(ImageFilter.GaussianBlur(radius=soft_shadow_radius))
+            ox = int(round(tx + x0 - pad + sx))
+            oy = int(round(ty + y0 - pad + sy))
+            target.alpha_composite(tile, (ox, oy))
+        draw = ImageDraw.Draw(target)
+        if not soft_shadow and (sx or sy):
+            draw.text(
+                (tx + sx, ty + sy),
+                text,
+                font=font,
+                fill="#000000",
+                stroke_width=stroke_width,
+                stroke_fill="#000000",
+            )
+        draw.text(
+            (tx, ty),
+            text,
+            font=font,
+            fill=fill,
+            stroke_width=stroke_width,
+            stroke_fill=stroke_fill if stroke_width > 0 else None,
+        )
+        return
+
+    draw = target
     if sx or sy:
         draw.text(
             (tx + sx, ty + sy),
@@ -172,5 +274,5 @@ def draw_hs_stat_number(
         font=font,
         fill=fill,
         stroke_width=stroke_width,
-        stroke_fill=stroke_fill,
+        stroke_fill=stroke_fill if stroke_width > 0 else None,
     )

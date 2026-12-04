@@ -1565,15 +1565,31 @@ class JimiHearthstone(Star):
             return
 
         report = simulate_yogg_solo(spells, spell_count, sender_name)
-        yogg_art = None
-        try:
-            yogg_art = await self.data.card_artwork("OG_134", resolution=256)
-        except SourceError:
-            pass
+        spell_ids = {log.spell_id for log in report.logs if log.spell_id}
+
+        async def _safe_yogg_art():
+            try:
+                return await self.data.card_artwork("OG_134", resolution=256)
+            except SourceError:
+                return None
+
+        async def _safe_spell_tiles():
+            if not spell_ids:
+                return {}
+            try:
+                return await self.data.tiles(spell_ids)
+            except SourceError:
+                return {}
+
+        yogg_art, spell_tiles = await asyncio.gather(_safe_yogg_art(), _safe_spell_tiles())
 
         try:
             picture = await run_in_thread(
-                render_yogg_solo_report, report, yogg_art, self.settings.font_file
+                render_yogg_solo_report,
+                report,
+                yogg_art,
+                self.settings.font_file,
+                spell_tiles=spell_tiles,
             )
         except (FontUnavailable, OSError) as exc:
             logger.warning(f"傻龙电影院出图失败，降级为文本：{exc}")
@@ -1627,13 +1643,29 @@ class JimiHearthstone(Star):
             return
 
         report = simulate_yogg_duel(spells, sender_name, target_name)
-        p1_av, p2_av = await asyncio.gather(
+        spell_ids = {log.spell_id for log in report.logs if log.spell_id}
+
+        async def _safe_duel_tiles():
+            if not spell_ids:
+                return {}
+            try:
+                return await self.data.tiles(spell_ids)
+            except SourceError:
+                return {}
+
+        p1_av, p2_av, spell_tiles = await asyncio.gather(
             self.data.fetch_avatar(sender_id),
             self.data.fetch_avatar(target_qq),
+            _safe_duel_tiles(),
         )
         try:
             picture = await run_in_thread(
-                render_yogg_duel_report, report, p1_av, p2_av, self.settings.font_file
+                render_yogg_duel_report,
+                report,
+                p1_av,
+                p2_av,
+                self.settings.font_file,
+                spell_tiles=spell_tiles,
             )
         except (FontUnavailable, OSError) as exc:
             logger.warning(f"傻龙决斗出图失败，降级为文本：{exc}")
