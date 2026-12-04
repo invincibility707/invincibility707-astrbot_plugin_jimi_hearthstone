@@ -1,8 +1,11 @@
 import asyncio
 import random
+import re
 from collections import OrderedDict, deque
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
+from pathlib import Path
+from time import monotonic
 from typing import Dict, List, Optional, Set, Tuple
 
 from astrbot.api import AstrBotConfig, logger
@@ -10,6 +13,31 @@ from astrbot.api.event import AstrMessageEvent, MessageChain, filter
 from astrbot.api.message_components import Image, Node, Nodes, Plain
 from astrbot.api.star import Context, Star
 
+try:
+    from astrbot.api.star import StarTools
+except ImportError:
+    StarTools = None
+
+from .guess_card import (
+    POINTS_BY_STAGE,
+    VISUAL_MODE_NAMES,
+    VISUAL_MODES,
+    GuessCatalogIndex,
+    build_clue_1,
+    build_clue_2,
+    build_clue_3,
+    build_guess_catalog_index,
+    build_llm_riddle_prompts,
+    extract_llm_text,
+    guess_usage,
+    is_correct_guess,
+    is_valid_guess_attempt,
+    parse_guess_start_args,
+    sanitize_llm_riddle,
+    select_guess_pool,
+)
+from .guess_render import render_distorted_artwork, render_guess_leaderboard
+from .guess_store import GuessLeaderboardStore
 from .hearthstone_data import (
     CHINA_TIME,
     DAYS,
@@ -22,6 +50,7 @@ from .hearthstone_data import (
     InvalidDeck,
     SourceError,
     decode_deck,
+    name_key,
     run_in_thread,
 )
 from .random_decks import (
@@ -36,11 +65,53 @@ from .schedule_utils import next_scheduled_run, resolve_group_umos
 from .settings import Settings
 
 PLUGIN_NAME = "基米炉石传说助手"
+PLUGIN_ID = "astrbot_plugin_jimi_hearthstone"
 RECENT_PICKS_MAX_SESSIONS = 128
 RECENT_PICKS_PER_SESSION = 5
+RECENT_GUESS_PER_SESSION = 15
 RANDOM_DECK_MAX_ATTEMPTS = 5
+GUESS_ART_MAX_ATTEMPTS = 5
+GUESS_SKIP_PROTECT_SECONDS = 20.0
+GUESS_LLM_TIMEOUT_SECONDS = 8.0
+GUESS_LLM_WAIT_SECONDS = 1.5
 SCHEDULE_MAX_SLEEP_SECONDS = 30.0
 SCHEDULE_SEND_DELAY_RANGE = (1.5, 3.0)
+_ASCII_LETTER_RE = re.compile(r"[A-Za-z]")
+
+
+def _resolve_plugin_data_dir() -> Optional[Path]:
+    if StarTools is None:
+        return None
+    try:
+        return Path(StarTools.get_data_dir(PLUGIN_ID))
+    except Exception as exc:
+        logger.warning(f"{PLUGIN_NAME}获取官方数据目录失败，猜卡排行榜仅保存在内存中：{exc}")
+        return None
+
+
+@dataclass
+class GuessSession:
+    session_key: Tuple[str, str, str]
+    reply_umo: str
+    group_id: str
+    starter_id: str
+    starter_name: str
+    card: Card
+    in_standard: bool
+    english_name: str
+    pool_mode: str
+    visual_mode: str
+    focus: Tuple[float, float]
+    artwork_bytes: bytes
+    started_at: float
+    stage: int = 0
+    wrong_count: int = 0
+    wrong_since_hint: int = 0
+    llm_riddle: Optional[str] = None
+    riddle_task: Optional[asyncio.Task] = None
+    timeout_task: Optional[asyncio.Task] = None
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    finished: bool = False
 
 
 def command_body(event: AstrMessageEvent) -> str:
@@ -65,7 +136,14 @@ class JimiHearthstone(Star):
             self.settings.random_default_mode,
             RANDOM_DAYS[self.settings.random_default_period],
         )
+        self._guess_usage = guess_usage(self.settings.guess_default_pool)
         self._recent_random_picks: OrderedDict = OrderedDict()
+        self._recent_guess_cards: OrderedDict = OrderedDict()
+        self._guess_sessions: Dict[Tuple[str, str, str], GuessSession] = {}
+        self._guess_index_cache: Optional[
+            Tuple[int, int, GuessCatalogIndex]
+        ] = None
+        self._guess_store = GuessLeaderboardStore(_resolve_plugin_data_dir())
         self._terminated = False
         self._scheduler_task: Optional[asyncio.Task] = None
         self._schedule_send_delay = SCHEDULE_SEND_DELAY_RANGE
@@ -188,7 +266,8 @@ class JimiHearthstone(Star):
             "/炉石单卡 <卡名>  查询单卡图片\n"
             f"{self._deck_list_usage}\n"
             "/随机卡组 [标准|狂野] [娱乐|上分|快攻|控制|组合技|宇宙|40|任务] [职业] [1天|7天|30天|90天]\n"
-            "例如：/炉石单卡 火球术、/炉石卡组榜 狂野 7天 2、/随机卡组 娱乐"
+            "/猜卡 [热门|标准|狂野|传说|全卡池] [裁剪|马赛克|剪影]  残图线索猜猜乐（/猜卡提示、/不猜了、/猜卡榜）\n"
+            "例如：/炉石单卡 火球术、/炉石卡组榜 狂野 7天 2、/随机卡组 娱乐、/猜卡"
         )
 
     @filter.command("炉石卡组")
@@ -662,11 +741,573 @@ class JimiHearthstone(Star):
                 if delay > 0:
                     await asyncio.sleep(delay)
 
+    def _guess_session_identity(
+        self, event: AstrMessageEvent
+    ) -> Tuple[Tuple[str, str, str], str, str, str, str]:
+        get_pid = getattr(event, "get_platform_id", None)
+        get_pname = getattr(event, "get_platform_name", None)
+        platform_id = (
+            str(get_pid() or "").strip() if callable(get_pid) else ""
+        ) or (
+            str(get_pname() or "").strip() if callable(get_pname) else ""
+        ) or "default"
+        get_gid = getattr(event, "get_group_id", None)
+        group_id = str(get_gid() or "").strip() if callable(get_gid) else ""
+        get_sid = getattr(event, "get_sender_id", None)
+        sender_id = str(get_sid() or "").strip() if callable(get_sid) else ""
+        get_sname = getattr(event, "get_sender_name", None)
+        sender_name = (
+            str(get_sname() or "").strip() if callable(get_sname) else ""
+        ) or sender_id or "匿名玩家"
+        raw_umo = str(getattr(event, "unified_msg_origin", "") or "").strip()
+
+        if group_id:
+            session_key = (platform_id, "group", group_id)
+            if raw_umo and ":GroupMessage:" in raw_umo and raw_umo.endswith(f":{group_id}"):
+                reply_umo = raw_umo
+            elif platform_id and platform_id != "default":
+                reply_umo = f"{platform_id}:GroupMessage:{group_id}"
+            else:
+                reply_umo = raw_umo or f"{platform_id}:GroupMessage:{group_id}"
+        else:
+            session_key = (platform_id, "private", sender_id or raw_umo or "solo")
+            reply_umo = raw_umo
+
+        return session_key, reply_umo, group_id, sender_id, sender_name
+
+    def _is_admin_event(self, event: AstrMessageEvent, sender_id: str) -> bool:
+        if getattr(event, "role", "") == "admin":
+            return True
+        is_admin = getattr(event, "is_admin", None)
+        if callable(is_admin):
+            try:
+                if is_admin():
+                    return True
+            except Exception:
+                pass
+        cfg = getattr(self.context, "astrbot_config", None)
+        if isinstance(cfg, dict):
+            admins = cfg.get("admins_id") or ()
+            if sender_id and sender_id in {str(x) for x in admins}:
+                return True
+        return False
+
+    def _record_recent_guess_card(
+        self, session_key: Tuple[str, str, str], card_id: str
+    ):
+        recent = self._recent_guess_cards.get(session_key)
+        if recent is None:
+            recent = deque(maxlen=RECENT_GUESS_PER_SESSION)
+            self._recent_guess_cards[session_key] = recent
+        recent.append(card_id)
+        self._recent_guess_cards.move_to_end(session_key)
+        while len(self._recent_guess_cards) > RECENT_PICKS_MAX_SESSIONS:
+            self._recent_guess_cards.popitem(last=False)
+
+    async def _get_guess_index(
+        self, *, include_english: bool = False
+    ) -> GuessCatalogIndex:
+        zh_catalog = await self.data.catalog("zhCN")
+        en_catalog: Optional[Dict[int, Card]] = None
+        if include_english:
+            try:
+                en_catalog = await self.data.catalog("enUS")
+            except SourceError as exc:
+                logger.warning(f"炉石猜卡英文目录加载失败，继续使用中文匹配：{exc}")
+        else:
+            cached_en = self.data._catalogs.get("enUS")
+            if cached_en:
+                en_catalog = cached_en[1]
+
+        cache_sig = (id(zh_catalog), id(en_catalog) if en_catalog is not None else 0)
+        if (
+            self._guess_index_cache is not None
+            and self._guess_index_cache[0] == cache_sig[0]
+            and self._guess_index_cache[1] == cache_sig[1]
+        ):
+            return self._guess_index_cache[2]
+
+        index = await run_in_thread(build_guess_catalog_index, zh_catalog, en_catalog)
+        self._guess_index_cache = (cache_sig[0], cache_sig[1], index)
+        return index
+
+    @staticmethod
+    def _cancel_session_tasks(session: GuessSession):
+        current = asyncio.current_task()
+        for attr in ("timeout_task", "riddle_task"):
+            task = getattr(session, attr, None)
+            setattr(session, attr, None)
+            if task is not None and task is not current and not task.done():
+                task.cancel()
+
+    def _finish_guess_session(self, session: GuessSession):
+        session.finished = True
+        if self._guess_sessions.get(session.session_key) is session:
+            self._guess_sessions.pop(session.session_key, None)
+        self._cancel_session_tasks(session)
+
+    async def _pregenerate_llm_riddle(self, session: GuessSession):
+        if not self.settings.guess_use_llm_riddle or self._terminated:
+            return
+        get_pid = getattr(self.context, "get_current_chat_provider_id", None)
+        llm_gen = getattr(self.context, "llm_generate", None)
+        if not callable(get_pid) or not callable(llm_gen):
+            return
+        try:
+            provider_id = await get_pid(umo=session.reply_umo)
+            if not provider_id or session.finished or self._terminated:
+                return
+            sys_prompt, user_prompt = build_llm_riddle_prompts(
+                session.card, session.in_standard
+            )
+            resp = await asyncio.wait_for(
+                llm_gen(
+                    chat_provider_id=provider_id,
+                    prompt=user_prompt,
+                    system_prompt=sys_prompt,
+                ),
+                timeout=GUESS_LLM_TIMEOUT_SECONDS,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning(f"{PLUGIN_NAME}猜卡抽象谜面生成失败，将使用本地规则回退：{exc}")
+            return
+
+        if session.finished or self._terminated:
+            return
+        raw = extract_llm_text(resp)
+        riddle = sanitize_llm_riddle(raw, session.card, session.english_name)
+        if riddle:
+            session.llm_riddle = riddle
+        elif raw:
+            logger.info(f"{PLUGIN_NAME}猜卡大模型谜面未通过防泄露校验，将使用本地规则回退。")
+
+    async def _reveal_card_content(self, card: Card, summary_text: str) -> list:
+        content: list = [Plain(summary_text)]
+        try:
+            full_img = await self.data.card_image(card.id, resolution=512)
+        except SourceError as exc:
+            logger.warning(f"炉石猜卡揭晓完整卡图失败（{card.id}）：{exc}")
+            full_img = None
+        if full_img is not None:
+            content.append(Image.fromBytes(full_img))
+            del full_img
+        return content
+
+    async def _guess_timeout_watcher(self, session: GuessSession):
+        try:
+            await asyncio.sleep(self.settings.guess_timeout_seconds)
+        except asyncio.CancelledError:
+            return
+        async with session.lock:
+            if session.finished or self._terminated:
+                return
+            self._finish_guess_session(session)
+            summary = (
+                f"时间到！本局无人猜中。\n"
+                f"正确答案：【{session.card.name}】\n"
+                f"{build_clue_1(session.card, session.in_standard)}"
+            )
+            content = await self._reveal_card_content(session.card, summary)
+            if session.reply_umo:
+                try:
+                    await self.context.send_message(
+                        session.reply_umo, MessageChain(content)
+                    )
+                except Exception as exc:
+                    logger.warning(f"{PLUGIN_NAME}猜卡超时揭晓发送失败：{exc}")
+
+    async def _advance_guess_stage(
+        self, session: GuessSession, *, reason: str
+    ) -> list:
+        session.wrong_since_hint = 0
+        if session.stage == 0:
+            session.stage = 1
+            clue = build_clue_1(session.card, session.in_standard)
+            text = (
+                f"{reason}，解锁线索 1/3（当前答对可得 {POINTS_BY_STAGE[1]} 分）：\n"
+                f"{clue}"
+            )
+            content: list = [Plain(text)]
+            try:
+                pic = await run_in_thread(
+                    render_distorted_artwork,
+                    session.artwork_bytes,
+                    session.visual_mode,
+                    1,
+                    session.focus,
+                    self.settings.font_file,
+                )
+                content.append(Image.fromBytes(pic))
+                del pic
+            except (OSError, ValueError) as exc:
+                logger.warning(f"炉石猜卡 1 级残图渲染失败：{exc}")
+            return content
+
+        if session.stage == 1:
+            session.stage = 2
+            riddle_task = session.riddle_task
+            if (
+                session.llm_riddle is None
+                and riddle_task is not None
+                and not riddle_task.done()
+            ):
+                try:
+                    await asyncio.wait_for(
+                        asyncio.shield(riddle_task), timeout=GUESS_LLM_WAIT_SECONDS
+                    )
+                except (asyncio.TimeoutError, asyncio.CancelledError, Exception):
+                    pass
+            clue = build_clue_2(session.card, session.llm_riddle)
+            text = (
+                f"{reason}，解锁线索 2/3（当前答对可得 {POINTS_BY_STAGE[2]} 分）：\n"
+                f"{clue}"
+            )
+            return [Plain(text)]
+
+        if session.stage == 2:
+            session.stage = 3
+            clue = build_clue_3(session.card)
+            text = (
+                f"{reason}，解锁线索 3/3（当前答对可得 {POINTS_BY_STAGE[3]} 分）：\n"
+                f"{clue}"
+            )
+            content = [Plain(text)]
+            try:
+                pic = await run_in_thread(
+                    render_distorted_artwork,
+                    session.artwork_bytes,
+                    session.visual_mode,
+                    2,
+                    session.focus,
+                    self.settings.font_file,
+                )
+                content.append(Image.fromBytes(pic))
+                del pic
+            except (OSError, ValueError) as exc:
+                logger.warning(f"炉石猜卡 3 级残图渲染失败：{exc}")
+            return content
+
+        # Stage 3 exhausted -> reveal answer and end round.
+        self._finish_guess_session(session)
+        summary = (
+            f"全部线索已用尽，本局无人猜中！\n"
+            f"正确答案：【{session.card.name}】\n"
+            f"{build_clue_1(session.card, session.in_standard)}"
+        )
+        return await self._reveal_card_content(session.card, summary)
+
+    @filter.command("猜卡", alias={"炉石猜卡"})
+    async def start_guess_card(self, event: AstrMessageEvent):
+        """开启一局炉石卡牌残图 & 线索猜猜乐。"""
+        if not self.settings.guess_enabled:
+            yield event.plain_result("残图猜卡功能已在插件配置中关闭。")
+            return
+
+        options, error = parse_guess_start_args(
+            command_body(event).split(), self.settings.guess_default_pool
+        )
+        if error or options is None:
+            yield event.plain_result(error or self._guess_usage)
+            return
+
+        session_key, reply_umo, group_id, sender_id, sender_name = (
+            self._guess_session_identity(event)
+        )
+        active = self._guess_sessions.get(session_key)
+        if active is not None and not active.finished:
+            yield event.plain_result(
+                "当前已有正在进行的猜卡对局，直接发卡名即可抢答；需要提示请发 /猜卡提示，放弃请发 /不猜了。"
+            )
+            return
+
+        try:
+            index = await self._get_guess_index()
+        except SourceError as exc:
+            logger.warning(f"炉石猜卡目录加载失败：{exc}")
+            yield event.plain_result("暂时无法读取炉石卡牌资料，请稍后再试。")
+            return
+
+        pool = select_guess_pool(index, options.pool)
+        if not pool:
+            yield event.plain_result(f"卡池「{options.pool}」暂无可用卡牌，请换个卡池重试。")
+            return
+
+        recent = self._recent_guess_cards.get(session_key)
+        fresh = [c for c in pool if not recent or c.id not in recent]
+        stale = [c for c in pool if recent and c.id in recent]
+        random.shuffle(fresh)
+        random.shuffle(stale)
+        ordered = fresh + stale
+
+        chosen_card: Optional[Card] = None
+        artwork_bytes: Optional[bytes] = None
+        for candidate in ordered[:GUESS_ART_MAX_ATTEMPTS]:
+            try:
+                art = await self.data.card_artwork(candidate.id, resolution=512)
+            except SourceError as exc:
+                logger.warning(f"炉石猜卡原画拉取失败（{candidate.id}）：{exc}")
+                continue
+            if art is not None:
+                chosen_card = candidate
+                artwork_bytes = art
+                break
+
+        if chosen_card is None or artwork_bytes is None:
+            yield event.plain_result("暂时无法获取卡牌原画，请稍后再试。")
+            return
+
+        visual_mode = options.visual_mode or random.choice(VISUAL_MODES)
+        focus = (round(random.uniform(0.32, 0.68), 3), round(random.uniform(0.28, 0.66), 3))
+        try:
+            picture = await run_in_thread(
+                render_distorted_artwork,
+                artwork_bytes,
+                visual_mode,
+                0,
+                focus,
+                self.settings.font_file,
+            )
+        except (OSError, ValueError) as exc:
+            logger.warning(f"炉石猜卡首图渲染失败（{chosen_card.id}）：{exc}")
+            yield event.plain_result("残图生成失败，请重试一次。")
+            return
+
+        # Guard against concurrent /猜卡 commands racing while fetching art.
+        if session_key in self._guess_sessions and not self._guess_sessions[session_key].finished:
+            yield event.plain_result("当前已有正在进行的猜卡对局，请直接抢答！")
+            return
+
+        card_key = name_key(chosen_card.name)
+        session = GuessSession(
+            session_key=session_key,
+            reply_umo=reply_umo,
+            group_id=group_id,
+            starter_id=sender_id,
+            starter_name=sender_name,
+            card=chosen_card,
+            in_standard=card_key in index.standard_keys,
+            english_name=index.dbf_to_en_name.get(chosen_card.dbf_id, ""),
+            pool_mode=options.pool,
+            visual_mode=visual_mode,
+            focus=focus,
+            artwork_bytes=artwork_bytes,
+            started_at=monotonic(),
+        )
+        self._guess_sessions[session_key] = session
+        self._record_recent_guess_card(session_key, chosen_card.id)
+        session.timeout_task = asyncio.create_task(self._guess_timeout_watcher(session))
+        if self.settings.guess_use_llm_riddle:
+            session.riddle_task = asyncio.create_task(
+                self._pregenerate_llm_riddle(session)
+            )
+
+        mode_label = VISUAL_MODE_NAMES.get(visual_mode, visual_mode)
+        scope_hint = "" if group_id else "（私聊练习模式，不计入群排行）\n"
+        intro = (
+            f"炉石残图猜猜乐开始！（卡池：{options.pool} · 模式：{mode_label}）\n"
+            f"{scope_hint}"
+            f"直接发送卡牌名称即可抢答！当前 0 线索秒杀可得 {POINTS_BY_STAGE[0]} 分。\n"
+            f"每错 {self.settings.guess_wrong_per_hint} 次自动解锁新线索或更清晰残图，"
+            f"也可发 /猜卡提示 或 /不猜了（{self.settings.guess_timeout_seconds} 秒后自动揭晓）。"
+        )
+        yield event.chain_result([Plain(intro), Image.fromBytes(picture)])
+        del picture
+
+    @filter.command("猜卡提示", alias={"炉石提示"})
+    async def guess_card_hint(self, event: AstrMessageEvent):
+        """手动解锁当前猜卡对局的下一级线索。"""
+        session_key, _, _, _, _ = self._guess_session_identity(event)
+        session = self._guess_sessions.get(session_key)
+        if session is None or session.finished:
+            yield event.plain_result("当前没有正在进行的猜卡对局，发送 /猜卡 即可开局。")
+            return
+        async with session.lock:
+            if session.finished:
+                return
+            if session.stage >= 3:
+                yield event.plain_result(
+                    "全部 3 级线索已解锁完毕，直接发卡名抢答或发 /不猜了 公布答案。"
+                )
+                return
+            content = await self._advance_guess_stage(session, reason="已手动请求提示")
+            yield event.chain_result(content)
+
+    @filter.command("不猜了", alias={"跳过猜卡", "炉石跳过"})
+    async def skip_guess_card(self, event: AstrMessageEvent):
+        """放弃当前猜卡对局并公布高清完整卡片与答案。"""
+        session_key, _, _, sender_id, sender_name = self._guess_session_identity(event)
+        session = self._guess_sessions.get(session_key)
+        if session is None or session.finished:
+            yield event.plain_result("当前没有正在进行的猜卡对局。")
+            return
+        async with session.lock:
+            if session.finished:
+                return
+            elapsed = monotonic() - session.started_at
+            if (
+                elapsed < GUESS_SKIP_PROTECT_SECONDS
+                and sender_id != session.starter_id
+                and not self._is_admin_event(event, sender_id)
+            ):
+                remain = max(1, int(GUESS_SKIP_PROTECT_SECONDS - elapsed + 0.99))
+                yield event.plain_result(
+                    f"开局未满 {int(GUESS_SKIP_PROTECT_SECONDS)} 秒，仅开局者或管理员可跳过（还剩 {remain} 秒）。"
+                )
+                return
+            self._finish_guess_session(session)
+            summary = (
+                f"{sender_name} 结束了本局猜卡。\n"
+                f"正确答案：【{session.card.name}】\n"
+                f"{build_clue_1(session.card, session.in_standard)}"
+            )
+            content = await self._reveal_card_content(session.card, summary)
+            yield event.chain_result(content)
+
+    @filter.command("猜卡榜", alias={"炉石猜卡榜"})
+    async def guess_card_leaderboard(self, event: AstrMessageEvent):
+        """查看本群炉石残图猜卡 Top 10 排行榜。"""
+        _, _, group_id, _, _ = self._guess_session_identity(event)
+        if not group_id:
+            yield event.plain_result("猜卡排行榜按群聊独立统计，请在群聊中使用 /猜卡榜。")
+            return
+
+        top = await self._guess_store.top_players(group_id, limit=10)
+        if not top:
+            yield event.plain_result("本群还没有猜卡战绩，发送 /猜卡 来开启第一局吧！")
+            return
+
+        rows = [
+            (idx, stat.name, stat.score, stat.correct, stat.snipes, stat.best_streak)
+            for idx, stat in enumerate(top, start=1)
+        ]
+        try:
+            picture = await run_in_thread(
+                render_guess_leaderboard,
+                f"群号 {group_id}",
+                rows,
+                self.settings.font_file,
+            )
+        except (FontUnavailable, OSError) as exc:
+            logger.warning(f"炉石猜卡排行榜出图失败，降级为文本发送：{exc}")
+            lines = ["炉石猜卡群排行榜（Top 10）"]
+            for rank, name, score, correct, snipes, streak in rows:
+                lines.append(
+                    f"{rank}. {name} — {score} 分（答对 {correct} · 秒杀 {snipes} · 最高连胜 {streak}）"
+                )
+            yield event.plain_result("\n".join(lines))
+            return
+
+        yield event.chain_result([Image.fromBytes(picture)])
+        del picture
+
+    @filter.event_message_type(filter.EventMessageType.ALL)
+    async def on_guess_message(self, event: AstrMessageEvent):
+        if not self._guess_sessions:
+            return
+        session_key, _, group_id, sender_id, sender_name = (
+            self._guess_session_identity(event)
+        )
+        session = self._guess_sessions.get(session_key)
+        if session is None or session.finished:
+            return
+
+        raw_text = (event.get_message_str() or "").strip()
+        if not raw_text or raw_text[0] in ("/", "!", "！", "\\"):
+            return
+
+        need_english = bool(_ASCII_LETTER_RE.search(raw_text))
+        try:
+            index = await self._get_guess_index(include_english=need_english)
+        except SourceError:
+            return
+
+        async with session.lock:
+            if session.finished:
+                return
+            if not session.english_name and need_english:
+                session.english_name = index.dbf_to_en_name.get(
+                    session.card.dbf_id, ""
+                )
+
+            if is_correct_guess(
+                raw_text, session.card, session.english_name, index.unique_prefixes
+            ):
+                self._finish_guess_session(session)
+                event.stop_event()
+                stage = min(session.stage, len(POINTS_BY_STAGE) - 1)
+                points = POINTS_BY_STAGE[stage]
+                is_snipe = session.stage == 0
+                elapsed = max(1, int(monotonic() - session.started_at))
+
+                if group_id:
+                    stat = await self._guess_store.record_win(
+                        group_id, sender_id or sender_name, sender_name, points, is_snipe
+                    )
+                    snipe_badge = " ⚡零线索秒杀！" if is_snipe else ""
+                    streak_text = (
+                        f" · 当前 {stat.current_streak} 连胜"
+                        if stat.current_streak >= 2
+                        else ""
+                    )
+                    score_line = (
+                        f"本局得分：+{points} 分{snipe_badge}\n"
+                        f"群内战绩：总分 {stat.score} 分 · 答对 {stat.correct} 次"
+                        f"{streak_text}（用时 {elapsed} 秒）"
+                    )
+                else:
+                    snipe_badge = " ⚡零线索秒杀！" if is_snipe else ""
+                    score_line = (
+                        f"答对用时 {elapsed} 秒{snipe_badge}（私聊练习模式不计群榜）"
+                    )
+
+                summary = (
+                    f"恭喜 {sender_name} 抢答正确！\n"
+                    f"正确答案：【{session.card.name}】\n"
+                    f"{score_line}"
+                )
+                content = await self._reveal_card_content(session.card, summary)
+                yield event.chain_result(content)
+                return
+
+            if not is_valid_guess_attempt(raw_text, index):
+                return
+
+            session.wrong_count += 1
+            session.wrong_since_hint += 1
+            step = self.settings.guess_wrong_per_hint
+            if session.wrong_since_hint < step:
+                return
+
+            event.stop_event()
+            content = await self._advance_guess_stage(
+                session, reason=f"已累计猜错 {session.wrong_count} 次"
+            )
+            yield event.chain_result(content)
+
     async def terminate(self):
         self._terminated = True
         task, self._scheduler_task = self._scheduler_task, None
         if task is not None and task is not asyncio.current_task():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+
+        guess_tasks = []
+        current = asyncio.current_task()
+        for session in tuple(self._guess_sessions.values()):
+            session.finished = True
+            for attr in ("timeout_task", "riddle_task"):
+                t = getattr(session, attr, None)
+                setattr(session, attr, None)
+                if t is not None and t is not current:
+                    t.cancel()
+                    guess_tasks.append(t)
+        self._guess_sessions.clear()
+        self._recent_guess_cards.clear()
+        self._guess_index_cache = None
+        if guess_tasks:
+            await asyncio.gather(*guess_tasks, return_exceptions=True)
+
         self._recent_random_picks.clear()
         await self.data.close()

@@ -117,6 +117,43 @@
       }
     }
   },
+  "card_guess": {
+    "description": "残图猜卡",
+    "type": "object",
+    "items": {
+      "enabled": {
+        "description": "开启残图猜卡功能",
+        "type": "bool",
+        "default": true,
+        "hint": "关闭后 /猜卡 指令会提示功能未开启。"
+      },
+      "default_pool": {
+        "description": "默认题库范围",
+        "type": "string",
+        "options": ["热门", "标准", "狂野", "传说", "全卡池"],
+        "default": "热门",
+        "hint": "“热门”包含标准全卡、狂野传说及经典热门卡；开局命令传参优先。"
+      },
+      "wrong_guesses_per_hint": {
+        "description": "每累计猜错几次自动解锁新线索",
+        "type": "int",
+        "default": 3,
+        "hint": "可设为 1–10。仅命中炉石卡库/简称或以“猜 ”开头的消息计入有效猜错。"
+      },
+      "timeout_seconds": {
+        "description": "单局超时时间（秒）",
+        "type": "int",
+        "default": 180,
+        "hint": "可设为 30–600。超时无人猜中时自动结束本局并揭晓完整卡图。"
+      },
+      "use_llm_riddle": {
+        "description": "使用大模型生成一句话抽象谜面",
+        "type": "bool",
+        "default": true,
+        "hint": "开局后在后台异步预生成；未配置模型或遇到限流/超时时自动降级为卡牌趣闻与机制规则谜面。"
+      }
+    }
+  },
   "deck_image": {
     "description": "卡组图片",
     "type": "object",

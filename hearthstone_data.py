@@ -11,10 +11,10 @@ from html import unescape
 from html.parser import HTMLParser
 from time import monotonic
 from typing import Dict, List, Optional, Set, Tuple
-from urllib.parse import urlsplit
 
 import aiohttp
 from hearthstone.deckstrings import parse_deckstring
+from yarl import URL
 
 from .card_relations import find_derived_cards
 from .deck_names import localize_deck_title
@@ -92,6 +92,16 @@ class Card:
     card_type: str
     quest_reward: str = ""
     hero_power: int = 0
+    attack: Optional[int] = None
+    health: Optional[int] = None
+    durability: Optional[int] = None
+    armor: Optional[int] = None
+    classes: Tuple[str, ...] = ()
+    races: Tuple[str, ...] = ()
+    mechanics: Tuple[str, ...] = ()
+    spell_school: str = ""
+    flavor: str = ""
+    text: str = ""
 
 
 @dataclass(frozen=True)
@@ -254,7 +264,9 @@ class HearthstoneData:
             async with self._session.get(
                 url,
                 params=params,
-                timeout=aiohttp.ClientTimeout(total=timeout),
+                timeout=aiohttp.ClientTimeout(
+                    total=timeout, sock_connect=min(5.0, float(timeout))
+                ),
                 allow_redirects=False,
             ) as response:
                 body = bytearray()
@@ -265,7 +277,8 @@ class HearthstoneData:
                             raise SourceError("上游响应过大")
                 return response.status, response.headers, bytes(body)
         except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
-            raise SourceError(f"{urlsplit(url).hostname} 网络请求失败：{exc}") from exc
+            host = URL(url).host or url
+            raise SourceError(f"{host} 网络请求失败：{exc}") from exc
 
     async def catalog(self, locale: str = "zhCN") -> Dict[int, Card]:
         async with self._catalog_lock:
@@ -321,11 +334,18 @@ class HearthstoneData:
             ):
                 continue
             cost = row.get("cost")
+            attack = row.get("attack")
+            health = row.get("health")
+            durability = row.get("durability")
+            armor = row.get("armor")
+            raw_classes = row.get("classes")
+            raw_races = row.get("races")
+            raw_mechanics = row.get("mechanics")
             cards[dbf_id] = Card(
                 card_id,
                 dbf_id,
                 name,
-                cost if isinstance(cost, int) else None,
+                cost if type(cost) is int else None,
                 row.get("cardClass", ""),
                 row.get("rarity", ""),
                 row.get("collectible") is True,
@@ -333,6 +353,22 @@ class HearthstoneData:
                 row.get("type", ""),
                 row.get("questReward") or "",
                 row.get("heroPowerDbfId") or 0,
+                attack if type(attack) is int else None,
+                health if type(health) is int else None,
+                durability if type(durability) is int else None,
+                armor if type(armor) is int else None,
+                tuple(c for c in raw_classes if isinstance(c, str))
+                if isinstance(raw_classes, list)
+                else (),
+                tuple(r for r in raw_races if isinstance(r, str))
+                if isinstance(raw_races, list)
+                else (),
+                tuple(m for m in raw_mechanics if isinstance(m, str))
+                if isinstance(raw_mechanics, list)
+                else (),
+                row.get("spellSchool") if isinstance(row.get("spellSchool"), str) else "",
+                row.get("flavor") if isinstance(row.get("flavor"), str) else "",
+                row.get("text") if isinstance(row.get("text"), str) else "",
             )
         if not cards:
             raise SourceError("HearthstoneJSON 卡牌目录为空")
@@ -371,6 +407,21 @@ class HearthstoneData:
             if status != 404:
                 raise SourceError(f"HearthstoneJSON 卡图响应异常 HTTP {status}")
         return None
+
+    async def card_artwork(self, card_id: str, resolution: int = 512) -> Optional[bytes]:
+        status, _, body = await self._request(
+            f"{ART_URL}/{resolution}x/{card_id}.jpg",
+            2 * 1024 * 1024,
+            timeout=10,
+        )
+        if status == 200 and (
+            body.startswith(b"\xff\xd8\xff")
+            or body.startswith(b"\x89PNG\r\n\x1a\n")
+        ):
+            return body
+        if status == 404:
+            return None
+        raise SourceError(f"HearthstoneJSON 原画响应异常 HTTP {status}")
 
     async def tiles(self, card_ids: Set[str]) -> Dict[str, bytes]:
         if self._closed:
@@ -475,8 +526,8 @@ class HearthstoneData:
         if date.tzinfo is None:
             date = date.replace(tzinfo=timezone.utc)
         url = post["link"]
-        parsed = urlsplit(url)
-        if parsed.scheme != "https" or parsed.netloc != "hearthstone-decks.net":
+        parsed = URL(url)
+        if parsed.scheme != "https" or parsed.host != "hearthstone-decks.net":
             raise ValueError("unexpected deck permalink")
         content_parser = DeckCodeParser()
         content_parser.feed(post["content"]["rendered"])
@@ -497,8 +548,8 @@ class HearthstoneData:
         if date.tzinfo is None:
             date = date.replace(tzinfo=timezone.utc)
         url = post["link"]
-        parsed = urlsplit(url)
-        if parsed.scheme != "https" or parsed.netloc != "hearthstone-decks.net":
+        parsed = URL(url)
+        if parsed.scheme != "https" or parsed.host != "hearthstone-decks.net":
             raise ValueError("unexpected deck permalink")
         raw_title = " ".join(
             unescape(re.sub(r"<[^>]*>", "", post["title"]["rendered"])).split()

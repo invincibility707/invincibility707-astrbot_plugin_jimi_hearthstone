@@ -50,6 +50,11 @@ class Settings:
     schedule_filter_args: str = ""
     schedule_platform_id: str = ""
     schedule_message_prefix: str = ""
+    guess_enabled: bool = True
+    guess_default_pool: str = "热门"
+    guess_wrong_per_hint: int = 3
+    guess_timeout_seconds: int = 180
+    guess_use_llm_riddle: bool = True
     show_hero: bool = True
     show_card_art: bool = True
     font_file: str = ""
@@ -71,6 +76,7 @@ class Settings:
         board = _group(config, "leaderboard")
         random_deck = _group(config, "random_deck")
         schedule = _group(config, "random_deck_schedule")
+        guess = _group(config, "card_guess")
         deck = _group(config, "deck_image")
         card = _group(config, "card_image")
         cache = _group(config, "cache")
@@ -110,6 +116,20 @@ class Settings:
             schedule_filter_args=_text(schedule, "filter_args"),
             schedule_platform_id=_text(schedule, "platform_id"),
             schedule_message_prefix=_text(schedule, "message_prefix"),
+            guess_enabled=_flag(guess, "enabled", default=True),
+            guess_default_pool=_choice(
+                guess,
+                "default_pool",
+                defaults.guess_default_pool,
+                ("热门", "标准", "狂野", "传说", "全卡池"),
+            ),
+            guess_wrong_per_hint=_integer(
+                guess, "wrong_guesses_per_hint", defaults.guess_wrong_per_hint, 1, 10
+            ),
+            guess_timeout_seconds=_integer(
+                guess, "timeout_seconds", defaults.guess_timeout_seconds, 30, 600
+            ),
+            guess_use_llm_riddle=_flag(guess, "use_llm_riddle", default=True),
             show_hero=_flag(deck, "show_hero"),
             show_card_art=_flag(deck, "show_card_art"),
             font_file=_text(deck, "font_file"),
