@@ -64,7 +64,7 @@ def _load_ttf_bytes(filename: str) -> Optional[bytes]:
         return None
 
 
-@lru_cache(maxsize=64)
+@lru_cache(maxsize=128)
 def load_belwe_font(
     size: int, fallback_path: str = ""
 ) -> ImageFont.FreeTypeFont:
@@ -196,6 +196,22 @@ def trim_artwork_letterbox(img: Image.Image) -> Image.Image:
     return rgb
 
 
+def _composite_clipped(target: Image.Image, tile: Image.Image, ox: int, oy: int):
+    """Alpha-composite tile onto target while safely clipping any out-of-bounds edges."""
+    sx0 = max(0, -ox)
+    sy0 = max(0, -oy)
+    dx0 = max(0, ox)
+    dy0 = max(0, oy)
+    cw = min(tile.width - sx0, target.width - dx0)
+    ch = min(tile.height - sy0, target.height - dy0)
+    if cw <= 0 or ch <= 0:
+        return
+    if sx0 == 0 and sy0 == 0 and cw == tile.width and ch == tile.height:
+        target.alpha_composite(tile, (dx0, dy0))
+    else:
+        target.alpha_composite(tile.crop((sx0, sy0, sx0 + cw, sy0 + ch)), (dx0, dy0))
+
+
 def draw_hs_stat_number(
     target: Union[ImageDraw.ImageDraw, Image.Image],
     cx: float,
@@ -203,27 +219,80 @@ def draw_hs_stat_number(
     value: object,
     size: int,
     *,
-    stroke_width: int = 4,
+    stroke_width: float = 4,
     fill: str = "#ffffff",
     stroke_fill: str = "#000000",
     shadow_offset: Tuple[int, int] = (0, 2),
     soft_shadow: bool = False,
     soft_shadow_alpha: int = 115,
     soft_shadow_radius: float = 2.2,
+    supersample: int = 1,
     fallback_path: str = "",
 ):
     """Draw a Hearthstone Belwe Bold numeral optically centered by glyph ink bbox."""
     text = str(value)
-    adj_size = int(round(size * 0.72)) if len(text) >= 2 else size
+    if len(text) >= 3:
+        size_scale, stroke_scale = 0.54, 0.72
+    elif len(text) == 2:
+        size_scale, stroke_scale = 0.72, 0.86
+    else:
+        size_scale, stroke_scale = 1.0, 1.0
+
+    adj_size = max(8, int(round(size * size_scale)))
+    adj_stroke = max(0.0, float(stroke_width) * stroke_scale)
+    sx, sy = shadow_offset
+    ss = max(1, int(supersample))
+
+    if isinstance(target, Image.Image) and target.mode == "RGBA" and ss > 1:
+        ss_font = load_belwe_font(adj_size * ss, fallback_path)
+        x0, y0, x1, y1 = ss_font.getbbox(text)
+        sw = max(0, int(round(adj_stroke * ss)))
+        pad = sw + max(10 * ss, int(soft_shadow_radius * 4 * ss) + 4 * ss)
+        gw = max(1, x1 - x0)
+        gh = max(1, y1 - y0)
+        tw = ((gw + pad * 2 + ss - 1) // ss) * ss
+        th = ((gh + pad * 2 + ss - 1) // ss) * ss
+        dx = (tw - gw) // 2 - x0
+        dy = (th - gh) // 2 - y0
+
+        tile = Image.new("RGBA", (tw, th), (0, 0, 0, 0))
+        td = ImageDraw.Draw(tile)
+        td.text(
+            (dx, dy),
+            text,
+            font=ss_font,
+            fill=fill,
+            stroke_width=sw,
+            stroke_fill=stroke_fill if sw > 0 else None,
+        )
+        small = tile.resize((tw // ss, th // ss), Image.Resampling.LANCZOS)
+        ox = int(round(cx - small.width / 2.0))
+        oy = int(round(cy - small.height / 2.0))
+
+        if soft_shadow and soft_shadow_alpha > 0:
+            alpha = small.getchannel("A").point(lambda a: (a * soft_shadow_alpha) // 255)
+            sh_tile = Image.new("RGBA", small.size, (0, 0, 0, 0))
+            sh_tile.putalpha(alpha)
+            if soft_shadow_radius > 0:
+                sh_tile = sh_tile.filter(ImageFilter.GaussianBlur(radius=soft_shadow_radius))
+            _composite_clipped(target, sh_tile, ox + sx, oy + sy)
+        elif sx or sy:
+            sh_tile = Image.new("RGBA", small.size, (0, 0, 0, 0))
+            sh_tile.putalpha(small.getchannel("A"))
+            _composite_clipped(target, sh_tile, ox + sx, oy + sy)
+
+        _composite_clipped(target, small, ox, oy)
+        return
+
     font = load_belwe_font(adj_size, fallback_path)
     x0, y0, x1, y1 = font.getbbox(text)
     tx = cx - (x0 + x1) / 2.0
     ty = cy - (y0 + y1) / 2.0
-    sx, sy = shadow_offset
+    int_stroke = max(0, int(round(adj_stroke)))
 
     if isinstance(target, Image.Image):
-        if soft_shadow and target.mode == "RGBA":
-            pad = max(12, int(soft_shadow_radius * 4) + 6)
+        if soft_shadow and target.mode == "RGBA" and soft_shadow_alpha > 0:
+            pad = max(12, int(soft_shadow_radius * 4) + int_stroke + 6)
             gw = max(1, x1 - x0)
             gh = max(1, y1 - y0)
             tile = Image.new("RGBA", (gw + pad * 2, gh + pad * 2), (0, 0, 0, 0))
@@ -233,11 +302,14 @@ def draw_hs_stat_number(
                 text,
                 font=font,
                 fill=(0, 0, 0, soft_shadow_alpha),
+                stroke_width=int_stroke,
+                stroke_fill=(0, 0, 0, soft_shadow_alpha) if int_stroke > 0 else None,
             )
-            tile = tile.filter(ImageFilter.GaussianBlur(radius=soft_shadow_radius))
+            if soft_shadow_radius > 0:
+                tile = tile.filter(ImageFilter.GaussianBlur(radius=soft_shadow_radius))
             ox = int(round(tx + x0 - pad + sx))
             oy = int(round(ty + y0 - pad + sy))
-            target.alpha_composite(tile, (ox, oy))
+            _composite_clipped(target, tile, ox, oy)
         draw = ImageDraw.Draw(target)
         if not soft_shadow and (sx or sy):
             draw.text(
@@ -245,16 +317,16 @@ def draw_hs_stat_number(
                 text,
                 font=font,
                 fill="#000000",
-                stroke_width=stroke_width,
-                stroke_fill="#000000",
+                stroke_width=int_stroke,
+                stroke_fill="#000000" if int_stroke > 0 else None,
             )
         draw.text(
             (tx, ty),
             text,
             font=font,
             fill=fill,
-            stroke_width=stroke_width,
-            stroke_fill=stroke_fill if stroke_width > 0 else None,
+            stroke_width=int_stroke,
+            stroke_fill=stroke_fill if int_stroke > 0 else None,
         )
         return
 
@@ -265,14 +337,14 @@ def draw_hs_stat_number(
             text,
             font=font,
             fill="#000000",
-            stroke_width=stroke_width,
-            stroke_fill="#000000",
+            stroke_width=int_stroke,
+            stroke_fill="#000000" if int_stroke > 0 else None,
         )
     draw.text(
         (tx, ty),
         text,
         font=font,
         fill=fill,
-        stroke_width=stroke_width,
-        stroke_fill=stroke_fill if stroke_width > 0 else None,
+        stroke_width=int_stroke,
+        stroke_fill=stroke_fill if int_stroke > 0 else None,
     )

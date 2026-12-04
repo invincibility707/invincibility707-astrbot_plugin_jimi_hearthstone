@@ -152,17 +152,22 @@ def draw_card(image, x, y, width, item, card, tiles, fonts):
         )
     cost = str(card.cost) if card and card.cost is not None else "?"
     draw_hs_stat_number(
-        draw,
+        row,
         29,
         CARD_HEIGHT / 2.0,
         cost,
-        size=32,
-        stroke_width=3,
+        size=38,
+        stroke_width=1.75,
         fill="#ffffff",
         stroke_fill="#000000",
+        supersample=4,
+        soft_shadow=True,
+        soft_shadow_alpha=95,
+        soft_shadow_radius=0.8,
         shadow_offset=(0, 1),
         fallback_path=getattr(large_number_font, "path", ""),
     )
+    draw = ImageDraw.Draw(row)
     name = card.name if card else f"未知卡牌 #{card_id}"
     name = fit_text(draw, name, name_font, width - COUNT_WIDTH - 76)
     draw.text(
@@ -175,14 +180,18 @@ def draw_card(image, x, y, width, item, card, tiles, fonts):
         stroke_fill="#1a1715",
     )
     draw_hs_stat_number(
-        draw,
+        row,
         width - COUNT_WIDTH / 2.0,
         CARD_HEIGHT / 2.0,
         str(count),
         size=30,
-        stroke_width=2,
+        stroke_width=1.5,
         fill="#ffda64",
-        stroke_fill="#1f1308",
+        stroke_fill="#180d05",
+        supersample=4,
+        soft_shadow=True,
+        soft_shadow_alpha=85,
+        soft_shadow_radius=0.8,
         shadow_offset=(0, 1),
         fallback_path=getattr(large_number_font, "path", ""),
     )

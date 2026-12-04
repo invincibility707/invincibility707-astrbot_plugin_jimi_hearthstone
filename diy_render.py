@@ -407,7 +407,7 @@ def _draw_hs_number(
     cy: float,
     value: int,
     fp: str,
-    size: int = 86,
+    size: int = 104,
 ):
     draw_hs_stat_number(
         canvas,
@@ -415,12 +415,14 @@ def _draw_hs_number(
         cy,
         value,
         size=size,
-        stroke_width=0,
+        stroke_width=3.25,
         fill="#ffffff",
+        stroke_fill="#000000",
+        supersample=4,
         soft_shadow=True,
-        soft_shadow_alpha=115,
-        soft_shadow_radius=2.2,
-        shadow_offset=(0, 2),
+        soft_shadow_alpha=95,
+        soft_shadow_radius=1.2,
+        shadow_offset=(0, 1),
         fallback_path=fp,
     )
 
@@ -530,9 +532,9 @@ def _compose_official_card(
         _draw_ribbon_title(
             card, spec.name, fp, center_x=_CX + 2, base_y=356 + _Y_SHIFT, max_width=292, curve_mode="minion"
         )
-        _draw_hs_number(card, _CX - 160, 111 + _Y_SHIFT, spec.cost, fp, size=94)
-        _draw_hs_number(card, _CX - 160, 578 + _Y_SHIFT, spec.attack if spec.attack is not None else 0, fp, size=86)
-        _draw_hs_number(card, _CX + 157, 578 + _Y_SHIFT, spec.health if spec.health is not None else 1, fp, size=86)
+        _draw_hs_number(card, _CX - 160, 111 + _Y_SHIFT, spec.cost, fp, size=110)
+        _draw_hs_number(card, _CX - 160, 578 + _Y_SHIFT, spec.attack if spec.attack is not None else 0, fp, size=104)
+        _draw_hs_number(card, _CX + 157, 578 + _Y_SHIFT, spec.health if spec.health is not None else 1, fp, size=104)
         draw = ImageDraw.Draw(card)
         _draw_description_box(
             draw,
@@ -571,7 +573,7 @@ def _compose_official_card(
         _draw_ribbon_title(
             card, spec.name, fp, center_x=_CX, base_y=362 + _Y_SHIFT, max_width=296, curve_mode="spell"
         )
-        _draw_hs_number(card, _CX - 160, 111 + _Y_SHIFT, spec.cost, fp, size=94)
+        _draw_hs_number(card, _CX - 160, 111 + _Y_SHIFT, spec.cost, fp, size=110)
         draw = ImageDraw.Draw(card)
         _draw_description_box(
             draw,
@@ -612,9 +614,9 @@ def _compose_official_card(
         _draw_ribbon_title(
             card, spec.name, fp, center_x=_CX, base_y=356 + _Y_SHIFT, max_width=292, curve_mode="flat"
         )
-        _draw_hs_number(card, _CX - 160, 111 + _Y_SHIFT, spec.cost, fp, size=94)
-        _draw_hs_number(card, _CX - 160, 579 + _Y_SHIFT, spec.attack if spec.attack is not None else 1, fp, size=86)
-        _draw_hs_number(card, _CX + 157, 578 + _Y_SHIFT, spec.health if spec.health is not None else 2, fp, size=86)
+        _draw_hs_number(card, _CX - 160, 111 + _Y_SHIFT, spec.cost, fp, size=110)
+        _draw_hs_number(card, _CX - 160, 579 + _Y_SHIFT, spec.attack if spec.attack is not None else 1, fp, size=104)
+        _draw_hs_number(card, _CX + 157, 578 + _Y_SHIFT, spec.health if spec.health is not None else 2, fp, size=104)
         draw = ImageDraw.Draw(card)
         _draw_description_box(
             draw,
@@ -652,8 +654,8 @@ def _compose_official_card(
         _draw_ribbon_title(
             card, spec.name, fp, center_x=_CX, base_y=362 + _Y_SHIFT, max_width=292, curve_mode="hero"
         )
-        _draw_hs_number(card, _CX - 160, 111 + _Y_SHIFT, spec.cost, fp, size=94)
-        _draw_hs_number(card, _CX + 156, 579 + _Y_SHIFT, spec.health if spec.health is not None else 5, fp, size=86)
+        _draw_hs_number(card, _CX - 160, 111 + _Y_SHIFT, spec.cost, fp, size=110)
+        _draw_hs_number(card, _CX + 156, 579 + _Y_SHIFT, spec.health if spec.health is not None else 5, fp, size=104)
         draw = ImageDraw.Draw(card)
         _draw_description_box(
             draw,
@@ -680,8 +682,8 @@ def _compose_official_card(
         _draw_ribbon_title(
             card, spec.name, fp, center_x=_CX + 4, base_y=366 + _Y_SHIFT, max_width=296, curve_mode="location"
         )
-        _draw_hs_number(card, _CX - 160, 120 + _Y_SHIFT, spec.cost, fp, size=94)
-        _draw_hs_number(card, _CX + 162, 578 + _Y_SHIFT, spec.health if spec.health is not None else 3, fp, size=86)
+        _draw_hs_number(card, _CX - 160, 120 + _Y_SHIFT, spec.cost, fp, size=110)
+        _draw_hs_number(card, _CX + 162, 578 + _Y_SHIFT, spec.health if spec.health is not None else 3, fp, size=104)
         draw = ImageDraw.Draw(card)
         _draw_description_box(
             draw,

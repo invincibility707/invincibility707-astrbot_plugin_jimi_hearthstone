@@ -388,10 +388,31 @@ class TestDiyTrueFalseRoast(unittest.IsolatedAsyncioTestCase):
         trimmed = trim_artwork_letterbox(padded)
         self.assertLess(trimmed.width, 180)
 
-        # Borderless soft-shadow numeral rendering on RGBA canvas
+        # 4x supersampled float-stroke numeral rendering (1/2/3 digits + clipped edge safety)
         canvas = PILImage.new("RGBA", (140, 140), (180, 140, 30, 255))
-        draw_hs_stat_number(canvas, 70, 70, 7, size=86, stroke_width=0, soft_shadow=True)
-        self.assertEqual(canvas.size, (140, 140))
+        draw_hs_stat_number(
+            canvas,
+            70,
+            70,
+            3,
+            size=104,
+            stroke_width=3.25,
+            supersample=4,
+            soft_shadow=True,
+            soft_shadow_alpha=95,
+            soft_shadow_radius=1.2,
+            shadow_offset=(0, 1),
+        )
+        # Confirm both bright white glyph interior and dark black outline pixels exist
+        pixels = list(canvas.getdata())
+        self.assertTrue(any(r > 240 and g > 240 and b > 240 for r, g, b, _ in pixels))
+        self.assertTrue(any(r < 25 and g < 25 and b < 25 for r, g, b, _ in pixels))
+
+        # 2-digit and 3-digit scaling + out-of-bounds edge safety never crash
+        tiny = PILImage.new("RGBA", (60, 56), (37, 34, 32, 255))
+        draw_hs_stat_number(tiny, 29, 28, 10, size=38, stroke_width=1.75, supersample=4, soft_shadow=True)
+        draw_hs_stat_number(tiny, 2, 2, 100, size=38, stroke_width=1.75, supersample=4, soft_shadow=True)
+        self.assertEqual(tiny.size, (60, 56))
 
         cat = _sample_catalog_for_v2()
         deck = Deck(

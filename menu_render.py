@@ -114,7 +114,7 @@ def render_help_menu(settings: Settings, font_file: str = "") -> bytes:
         width=1,
     )
     draw.text(
-        (width - pad - 70, 53), "v2.0.2", font=sub_font, anchor="mm", fill="#ffc178"
+        (width - pad - 70, 53), "v2.0.3", font=sub_font, anchor="mm", fill="#ffc178"
     )
     draw.text(
         (pad + 24, 84),

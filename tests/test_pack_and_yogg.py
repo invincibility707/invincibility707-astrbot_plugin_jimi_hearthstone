@@ -36,7 +36,12 @@ from astrbot_plugin_jimi_hearthstone.yogg_render import (
     render_yogg_solo_report,
 )
 from astrbot_plugin_jimi_hearthstone.yogg_sim import (
+    _SideState,
+    _YoggState,
+    _cast_one_spell,
     collect_yogg_spells,
+    extract_transform_outcome,
+    infer_spell_target_scope,
     simulate_yogg_duel,
     simulate_yogg_solo,
 )
@@ -252,6 +257,165 @@ class TestPackAndYogg(unittest.IsolatedAsyncioTestCase):
 
             await plugin.terminate()
 
+    def test_yogg_targeting_scopes_and_dynamic_polymorph(self):
+        # 1. Quests excluded from Yogg pool
+        quest_card = Card(
+            id="Q_1", dbf_id=901, name="开进码头", cost=1, card_class="WARRIOR",
+            rarity="LEGENDARY", collectible=True, card_set="STORMWIND", card_type="SPELL",
+            text="任务线：使用三张海盗牌。奖励：抽一张武器牌。", mechanics=("QUEST",),
+        )
+        cat = _mock_spell_catalog()
+        cat[901] = quest_card
+        self.assertNotIn(quest_card, collect_yogg_spells(cat))
+
+        # 2. Target scope inference sanity checks
+        self.assertEqual(infer_spell_target_scope("消灭一个敌方随从。"), "ENEMY_MINION")
+        self.assertEqual(infer_spell_target_scope("对一个随从造成$25点伤害。"), "ANY_MINION")
+        self.assertEqual(infer_spell_target_scope("对敌方英雄造成$5点伤害。"), "ENEMY_HERO")
+        self.assertEqual(infer_spell_target_scope("为你的英雄恢复#8点生命值。"), "SELF_HERO")
+        self.assertEqual(infer_spell_target_scope("对所有敌方随从造成$5点伤害。"), "AOE_ENEMY_MINIONS")
+        self.assertEqual(infer_spell_target_scope("造成$6点伤害，分配到生命值最低的敌人身上。"), "RANDOM_ENEMIES")
+
+        # 3. Enemy-only spells fizzle on empty enemy board and NEVER harm caster or Yogg
+        assassinate = Card(
+            id="SP_ASS", dbf_id=501, name="刺杀", cost=4, card_class="ROGUE",
+            rarity="FREE", collectible=True, card_set="CORE", card_type="SPELL",
+            text="消灭一个敌方随从。",
+        )
+        devolve = Card(
+            id="SP_DEV", dbf_id=502, name="衰变", cost=2, card_class="SHAMAN",
+            rarity="RARE", collectible=True, card_set="GANGS", card_type="SPELL",
+            text="随机将所有\n敌方随从变形成为法力值消耗减少（1）点的随从。",
+        )
+        barrage = Card(
+            id="SP_BAR", dbf_id=503, name="迅疾连射", cost=4, card_class="HUNTER",
+            rarity="RARE", collectible=True, card_set="WW", card_type="SPELL",
+            text="造成$6点伤害，分配到生命值最低的敌人身上。",
+        )
+        c_empty = _SideState("导演", hp=20, board=2, hand=5, deck=12)
+        o_empty = _SideState("对手", hp=20, board=0, hand=5, deck=12)
+        y_empty = _YoggState(alive=True, hp=5, max_hp=5)
+        log_fizzle = _cast_one_spell(assassinate, c_empty, o_empty, y_empty, random.Random(1), "#1", 1)
+        self.assertEqual(log_fizzle.tag, "目标落空")
+        self.assertTrue(y_empty.alive)
+
+        for sp in (assassinate, devolve, barrage):
+            for seed in range(25):
+                c = _SideState("导演", hp=20, board=2, hand=5, deck=12)
+                o = _SideState("对手", hp=20, board=2, hand=5, deck=12)
+                y = _YoggState(alive=True, hp=5, max_hp=5)
+                _cast_one_spell(sp, c, o, y, random.Random(seed), "#1", 1)
+                self.assertTrue(y.alive and y.hp == 5)
+                self.assertEqual(c.hp, 20)
+
+        # 4. Minion-only spell NEVER hits hero face; fixed hero spells always hit exact hero
+        flame_lance = Card(
+            id="SP_FL", dbf_id=504, name="炎枪术", cost=5, card_class="MAGE",
+            rarity="COMMON", collectible=True, card_set="TGT", card_type="SPELL",
+            text="对一个随从造成$25点伤害。",
+        )
+        mind_blast = Card(
+            id="SP_MB", dbf_id=505, name="心灵震爆", cost=2, card_class="PRIEST",
+            rarity="FREE", collectible=True, card_set="LEGACY", card_type="SPELL",
+            text="对敌方英雄造成$5点伤害。",
+        )
+        raise_dead = Card(
+            id="SP_RD", dbf_id=506, name="亡者复生", cost=0, card_class="WARLOCK",
+            rarity="COMMON", collectible=True, card_set="SCH", card_type="SPELL",
+            text="对你的英雄造成$3点伤害。将两个在本局对战中死亡的友方随从移回你的手牌。",
+        )
+        for seed in range(25):
+            c = _SideState("导演", hp=20, board=2, hand=5, deck=12)
+            o = _SideState("对手", hp=20, board=2, hand=5, deck=12)
+            y = _YoggState(alive=True, hp=5, max_hp=5)
+            _cast_one_spell(flame_lance, c, o, y, random.Random(seed), "#1", 1)
+            self.assertEqual(c.hp, 20)
+            self.assertEqual(o.hp, 20)
+
+        c_mb, o_mb, y_mb = _SideState("导演", hp=20), _SideState("对手", hp=20), _YoggState()
+        _cast_one_spell(mind_blast, c_mb, o_mb, y_mb, random.Random(1), "#1", 1)
+        self.assertEqual((c_mb.hp, o_mb.hp), (20, 15))
+        _cast_one_spell(raise_dead, c_mb, o_mb, y_mb, random.Random(1), "#2", 2)
+        self.assertEqual((c_mb.hp, o_mb.hp), (17, 15))
+
+        # 5. Friendly-only heal NEVER heals opponent
+        greater_heal = cat[5]  # 强效治疗药水
+        for seed in range(25):
+            c = _SideState("导演", hp=15, board=2, hand=5, deck=12)
+            o = _SideState("对手", hp=15, board=2, hand=5, deck=12)
+            y = _YoggState(alive=True, hp=3, max_hp=5)
+            _cast_one_spell(greater_heal, c, o, y, random.Random(seed), "#1", 1)
+            self.assertEqual(o.hp, 15)
+
+        # 6. Dynamic transform outcomes per actual card effect (NO hardcoded frog/sheep!)
+        boar = Card(
+            id="AT_005", dbf_id=507, name="变形术：野猪", cost=3, card_class="MAGE",
+            rarity="RARE", collectible=True, card_set="TGT", card_type="SPELL",
+            text="使一个随从变形成为一个4/2并具有冲锋的野猪。",
+        )
+        rag_tf = Card(
+            id="ETC_362", dbf_id=508, name="跳吧，虫子！", cost=5, card_class="SHAMAN",
+            rarity="EPIC", collectible=True, card_set="ETC", card_type="SPELL",
+            text="将一个随从变形成为炎魔之王拉格纳罗斯。过载：（2）",
+        )
+        hex_card = Card(
+            id="EX1_246", dbf_id=509, name="妖术", cost=3, card_class="SHAMAN",
+            rarity="FREE", collectible=True, card_set="CORE", card_type="SPELL",
+            text="使一个随从变形成为一只0/1并具有嘲讽的青蛙。",
+        )
+        murloc_plague = Card(
+            id="ULD_172", dbf_id=510, name="鱼人之灾祸", cost=3, card_class="SHAMAN",
+            rarity="EPIC", collectible=True, card_set="ULD", card_type="SPELL",
+            text="随机将所有随从变形成为鱼人。",
+        )
+        poly_secret = Card(
+            id="CFM_620", dbf_id=511, name="变形药水", cost=3, card_class="MAGE",
+            rarity="RARE", collectible=True, card_set="GANGS", card_type="SPELL",
+            text="<b>奥秘：</b>在你的对手使用一张随从牌后，将其变形成为1/1的绵羊。",
+            mechanics=("SECRET",),
+        )
+        meta = Card(
+            id="BT_429", dbf_id=512, name="恶魔变形", cost=4, card_class="DEMONHUNTER",
+            rarity="LEGENDARY", collectible=True, card_set="BT", card_type="SPELL",
+            text="将你的英雄技能替换为“造成5点伤害。”使用两次后，换回原技能。",
+        )
+        self.assertEqual(extract_transform_outcome(boar.name, boar.text), ("4/2并具有冲锋的野猪", True))
+        self.assertEqual(extract_transform_outcome(rag_tf.name, rag_tf.text), ("炎魔之王拉格纳罗斯", True))
+        self.assertEqual(extract_transform_outcome(hex_card.name, hex_card.text), ("0/1并具有嘲讽的青蛙", True))
+        self.assertEqual(extract_transform_outcome(murloc_plague.name, murloc_plague.text), ("随机鱼人", True))
+        self.assertEqual(extract_transform_outcome(meta.name, meta.text)[1], False)
+
+        # Boar hitting solo Yogg mentions boar, NOT frog/sheep!
+        c1, o1, y1 = _SideState("导演", board=1), _SideState("对手", board=0), _YoggState()
+        log_boar = _cast_one_spell(boar, c1, o1, y1, random.Random(1), "#1", 1)
+        self.assertFalse(y1.alive)
+        self.assertIn("野猪", log_boar.summary)
+        self.assertNotIn("青蛙", log_boar.summary)
+        self.assertNotIn("绵羊", log_boar.summary)
+
+        # Ragnaros transform mentions Ragnaros!
+        c2, o2, y2 = _SideState("导演", board=1), _SideState("对手", board=0), _YoggState()
+        log_rag = _cast_one_spell(rag_tf, c2, o2, y2, random.Random(1), "#1", 1)
+        self.assertFalse(y2.alive)
+        self.assertIn("炎魔之王拉格纳罗斯", log_rag.summary)
+
+        # Secret with 变形 and hero-power 恶魔变形 NEVER kill Yogg
+        c3, o3, y3 = _SideState("导演", board=1), _SideState("对手", board=0), _YoggState()
+        log_sec = _cast_one_spell(poly_secret, c3, o3, y3, random.Random(1), "#1", 1)
+        self.assertTrue(y3.alive)
+        self.assertEqual(log_sec.tag, "挂奥秘")
+        log_meta = _cast_one_spell(meta, c3, o3, y3, random.Random(1), "#2", 2)
+        self.assertTrue(y3.alive)
+        self.assertEqual(log_meta.tag, "强化技能")
+
+        # 7. Real 5-HP Yogg tracking across two 3-damage spells (地狱烈焰 twice kills 5-HP Yogg!)
+        hellfire = cat[9]
+        r_hell = simulate_yogg_solo([hellfire], requested_spells=5, player_name="导演", rng=random.Random(1))
+        self.assertTrue(r_hell.ended_early)
+        self.assertEqual(r_hell.actual_spells, 2)
+        self.assertIn("2/5", r_hell.logs[0].summary)
+        self.assertEqual(r_hell.logs[1].tag, "清场退场")
+
     async def test_yogg_solo_duel_and_commands(self):
         cat = _mock_spell_catalog()
         spells = collect_yogg_spells(cat)
@@ -352,6 +516,165 @@ class TestPackAndYogg(unittest.IsolatedAsyncioTestCase):
             self.assertIn("不能跟自己决斗", r_self[0][1])
 
             await plugin.terminate()
+
+    def test_yogg_targeting_scopes_and_dynamic_polymorph(self):
+        # 1. Quests excluded from Yogg pool
+        quest_card = Card(
+            id="Q_1", dbf_id=901, name="开进码头", cost=1, card_class="WARRIOR",
+            rarity="LEGENDARY", collectible=True, card_set="STORMWIND", card_type="SPELL",
+            text="任务线：使用三张海盗牌。奖励：抽一张武器牌。", mechanics=("QUEST",),
+        )
+        cat = _mock_spell_catalog()
+        cat[901] = quest_card
+        self.assertNotIn(quest_card, collect_yogg_spells(cat))
+
+        # 2. Target scope inference sanity checks
+        self.assertEqual(infer_spell_target_scope("消灭一个敌方随从。"), "ENEMY_MINION")
+        self.assertEqual(infer_spell_target_scope("对一个随从造成$25点伤害。"), "ANY_MINION")
+        self.assertEqual(infer_spell_target_scope("对敌方英雄造成$5点伤害。"), "ENEMY_HERO")
+        self.assertEqual(infer_spell_target_scope("为你的英雄恢复#8点生命值。"), "SELF_HERO")
+        self.assertEqual(infer_spell_target_scope("对所有敌方随从造成$5点伤害。"), "AOE_ENEMY_MINIONS")
+        self.assertEqual(infer_spell_target_scope("造成$6点伤害，分配到生命值最低的敌人身上。"), "RANDOM_ENEMIES")
+
+        # 3. Enemy-only spells fizzle on empty enemy board and NEVER harm caster or Yogg
+        assassinate = Card(
+            id="SP_ASS", dbf_id=501, name="刺杀", cost=4, card_class="ROGUE",
+            rarity="FREE", collectible=True, card_set="CORE", card_type="SPELL",
+            text="消灭一个敌方随从。",
+        )
+        devolve = Card(
+            id="SP_DEV", dbf_id=502, name="衰变", cost=2, card_class="SHAMAN",
+            rarity="RARE", collectible=True, card_set="GANGS", card_type="SPELL",
+            text="随机将所有\n敌方随从变形成为法力值消耗减少（1）点的随从。",
+        )
+        barrage = Card(
+            id="SP_BAR", dbf_id=503, name="迅疾连射", cost=4, card_class="HUNTER",
+            rarity="RARE", collectible=True, card_set="WW", card_type="SPELL",
+            text="造成$6点伤害，分配到生命值最低的敌人身上。",
+        )
+        c_empty = _SideState("导演", hp=20, board=2, hand=5, deck=12)
+        o_empty = _SideState("对手", hp=20, board=0, hand=5, deck=12)
+        y_empty = _YoggState(alive=True, hp=5, max_hp=5)
+        log_fizzle = _cast_one_spell(assassinate, c_empty, o_empty, y_empty, random.Random(1), "#1", 1)
+        self.assertEqual(log_fizzle.tag, "目标落空")
+        self.assertTrue(y_empty.alive)
+
+        for sp in (assassinate, devolve, barrage):
+            for seed in range(25):
+                c = _SideState("导演", hp=20, board=2, hand=5, deck=12)
+                o = _SideState("对手", hp=20, board=2, hand=5, deck=12)
+                y = _YoggState(alive=True, hp=5, max_hp=5)
+                _cast_one_spell(sp, c, o, y, random.Random(seed), "#1", 1)
+                self.assertTrue(y.alive and y.hp == 5)
+                self.assertEqual(c.hp, 20)
+
+        # 4. Minion-only spell NEVER hits hero face; fixed hero spells always hit exact hero
+        flame_lance = Card(
+            id="SP_FL", dbf_id=504, name="炎枪术", cost=5, card_class="MAGE",
+            rarity="COMMON", collectible=True, card_set="TGT", card_type="SPELL",
+            text="对一个随从造成$25点伤害。",
+        )
+        mind_blast = Card(
+            id="SP_MB", dbf_id=505, name="心灵震爆", cost=2, card_class="PRIEST",
+            rarity="FREE", collectible=True, card_set="LEGACY", card_type="SPELL",
+            text="对敌方英雄造成$5点伤害。",
+        )
+        raise_dead = Card(
+            id="SP_RD", dbf_id=506, name="亡者复生", cost=0, card_class="WARLOCK",
+            rarity="COMMON", collectible=True, card_set="SCH", card_type="SPELL",
+            text="对你的英雄造成$3点伤害。将两个在本局对战中死亡的友方随从移回你的手牌。",
+        )
+        for seed in range(25):
+            c = _SideState("导演", hp=20, board=2, hand=5, deck=12)
+            o = _SideState("对手", hp=20, board=2, hand=5, deck=12)
+            y = _YoggState(alive=True, hp=5, max_hp=5)
+            _cast_one_spell(flame_lance, c, o, y, random.Random(seed), "#1", 1)
+            self.assertEqual(c.hp, 20)
+            self.assertEqual(o.hp, 20)
+
+        c_mb, o_mb, y_mb = _SideState("导演", hp=20), _SideState("对手", hp=20), _YoggState()
+        _cast_one_spell(mind_blast, c_mb, o_mb, y_mb, random.Random(1), "#1", 1)
+        self.assertEqual((c_mb.hp, o_mb.hp), (20, 15))
+        _cast_one_spell(raise_dead, c_mb, o_mb, y_mb, random.Random(1), "#2", 2)
+        self.assertEqual((c_mb.hp, o_mb.hp), (17, 15))
+
+        # 5. Friendly-only heal NEVER heals opponent
+        greater_heal = cat[5]  # 强效治疗药水
+        for seed in range(25):
+            c = _SideState("导演", hp=15, board=2, hand=5, deck=12)
+            o = _SideState("对手", hp=15, board=2, hand=5, deck=12)
+            y = _YoggState(alive=True, hp=3, max_hp=5)
+            _cast_one_spell(greater_heal, c, o, y, random.Random(seed), "#1", 1)
+            self.assertEqual(o.hp, 15)
+
+        # 6. Dynamic transform outcomes per actual card effect (NO hardcoded frog/sheep!)
+        boar = Card(
+            id="AT_005", dbf_id=507, name="变形术：野猪", cost=3, card_class="MAGE",
+            rarity="RARE", collectible=True, card_set="TGT", card_type="SPELL",
+            text="使一个随从变形成为一个4/2并具有冲锋的野猪。",
+        )
+        rag_tf = Card(
+            id="ETC_362", dbf_id=508, name="跳吧，虫子！", cost=5, card_class="SHAMAN",
+            rarity="EPIC", collectible=True, card_set="ETC", card_type="SPELL",
+            text="将一个随从变形成为炎魔之王拉格纳罗斯。过载：（2）",
+        )
+        hex_card = Card(
+            id="EX1_246", dbf_id=509, name="妖术", cost=3, card_class="SHAMAN",
+            rarity="FREE", collectible=True, card_set="CORE", card_type="SPELL",
+            text="使一个随从变形成为一只0/1并具有嘲讽的青蛙。",
+        )
+        murloc_plague = Card(
+            id="ULD_172", dbf_id=510, name="鱼人之灾祸", cost=3, card_class="SHAMAN",
+            rarity="EPIC", collectible=True, card_set="ULD", card_type="SPELL",
+            text="随机将所有随从变形成为鱼人。",
+        )
+        poly_secret = Card(
+            id="CFM_620", dbf_id=511, name="变形药水", cost=3, card_class="MAGE",
+            rarity="RARE", collectible=True, card_set="GANGS", card_type="SPELL",
+            text="<b>奥秘：</b>在你的对手使用一张随从牌后，将其变形成为1/1的绵羊。",
+            mechanics=("SECRET",),
+        )
+        meta = Card(
+            id="BT_429", dbf_id=512, name="恶魔变形", cost=4, card_class="DEMONHUNTER",
+            rarity="LEGENDARY", collectible=True, card_set="BT", card_type="SPELL",
+            text="将你的英雄技能替换为“造成5点伤害。”使用两次后，换回原技能。",
+        )
+        self.assertEqual(extract_transform_outcome(boar.name, boar.text), ("4/2并具有冲锋的野猪", True))
+        self.assertEqual(extract_transform_outcome(rag_tf.name, rag_tf.text), ("炎魔之王拉格纳罗斯", True))
+        self.assertEqual(extract_transform_outcome(hex_card.name, hex_card.text), ("0/1并具有嘲讽的青蛙", True))
+        self.assertEqual(extract_transform_outcome(murloc_plague.name, murloc_plague.text), ("随机鱼人", True))
+        self.assertEqual(extract_transform_outcome(meta.name, meta.text)[1], False)
+
+        # Boar hitting solo Yogg mentions boar, NOT frog/sheep!
+        c1, o1, y1 = _SideState("导演", board=1), _SideState("对手", board=0), _YoggState()
+        log_boar = _cast_one_spell(boar, c1, o1, y1, random.Random(1), "#1", 1)
+        self.assertFalse(y1.alive)
+        self.assertIn("野猪", log_boar.summary)
+        self.assertNotIn("青蛙", log_boar.summary)
+        self.assertNotIn("绵羊", log_boar.summary)
+
+        # Ragnaros transform mentions Ragnaros!
+        c2, o2, y2 = _SideState("导演", board=1), _SideState("对手", board=0), _YoggState()
+        log_rag = _cast_one_spell(rag_tf, c2, o2, y2, random.Random(1), "#1", 1)
+        self.assertFalse(y2.alive)
+        self.assertIn("炎魔之王拉格纳罗斯", log_rag.summary)
+
+        # Secret with 变形 and hero-power 恶魔变形 NEVER kill Yogg
+        c3, o3, y3 = _SideState("导演", board=1), _SideState("对手", board=0), _YoggState()
+        log_sec = _cast_one_spell(poly_secret, c3, o3, y3, random.Random(1), "#1", 1)
+        self.assertTrue(y3.alive)
+        self.assertEqual(log_sec.tag, "挂奥秘")
+        log_meta = _cast_one_spell(meta, c3, o3, y3, random.Random(1), "#2", 2)
+        self.assertTrue(y3.alive)
+        self.assertEqual(log_meta.tag, "强化技能")
+
+        # 7. Real 5-HP Yogg tracking across two 3-damage spells (地狱烈焰 twice kills 5-HP Yogg!)
+        hellfire = cat[9]
+        r_hell = simulate_yogg_solo([hellfire], requested_spells=5, player_name="导演", rng=random.Random(1))
+        self.assertTrue(r_hell.ended_early)
+        self.assertEqual(r_hell.actual_spells, 2)
+        self.assertIn("2/5", r_hell.logs[0].summary)
+        self.assertEqual(r_hell.logs[1].tag, "清场退场")
 
 
 if __name__ == "__main__":
