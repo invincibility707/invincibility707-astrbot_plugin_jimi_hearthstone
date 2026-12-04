@@ -154,6 +154,103 @@
       }
     }
   },
+  "pack_sim": {
+    "description": "模拟开包与欧非鉴定",
+    "type": "object",
+    "items": {
+      "enabled": {
+        "description": "开启模拟开包功能",
+        "type": "bool",
+        "default": true
+      },
+      "cooldown_seconds": {
+        "description": "单人开包冷却时间（秒）",
+        "type": "int",
+        "default": 5,
+        "hint": "可设为 0–300。0 表示不限冷却。"
+      }
+    }
+  },
+  "yogg_cinema": {
+    "description": "尤格萨隆电影院与傻龙决斗",
+    "type": "object",
+    "items": {
+      "enabled": {
+        "description": "开启傻龙电影院与决斗功能",
+        "type": "bool",
+        "default": true
+      },
+      "default_spells": {
+        "description": "/下傻龙 默认施放法术数",
+        "type": "int",
+        "default": 10,
+        "hint": "可设为 1–20。命令中显式指定法术数时优先。"
+      },
+      "cooldown_seconds": {
+        "description": "单会话冷却时间（秒）",
+        "type": "int",
+        "default": 5,
+        "hint": "可设为 0–300。0 表示不限冷却。"
+      }
+    }
+  },
+  "diy_workshop": {
+    "description": "DIY 造卡工坊与评卡",
+    "type": "object",
+    "items": {
+      "enabled": {
+        "description": "开启 /造卡 与 /评卡 功能",
+        "type": "bool",
+        "default": true
+      },
+      "cooldown_seconds": {
+        "description": "单人冷却时间（秒）",
+        "type": "int",
+        "default": 15,
+        "hint": "调用大模型生成卡牌与锐评，建议保留冷却以控制额度。0 表示不限。"
+      }
+    }
+  },
+  "true_false": {
+    "description": "真假炉石卡大挑战",
+    "type": "object",
+    "items": {
+      "enabled": {
+        "description": "开启真假炉石卡功能",
+        "type": "bool",
+        "default": true
+      },
+      "vote_seconds": {
+        "description": "每局下注倒计时（秒）",
+        "type": "int",
+        "default": 25,
+        "hint": "可设为 10–120。倒计时结束后自动开奖公布原卡真身。"
+      },
+      "cooldown_seconds": {
+        "description": "单会话开局冷却时间（秒）",
+        "type": "int",
+        "default": 15,
+        "hint": "可设为 0–300。0 表示不限冷却。"
+      }
+    }
+  },
+  "deck_roast": {
+    "description": "卡组毒舌锐评",
+    "type": "object",
+    "items": {
+      "enabled": {
+        "description": "开启 /锐评卡组 功能",
+        "type": "bool",
+        "default": true
+      },
+      "cooldown_seconds": {
+        "description": "单人冷却时间（秒）",
+        "type": "int",
+        "default": 15,
+        "hint": "可设为 0–300。0 表示不限冷却。"
+      }
+    }
+  },
   "deck_image": {
     "description": "卡组图片",
     "type": "object",

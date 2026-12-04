@@ -7,6 +7,7 @@ import unicodedata
 from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from html import unescape
 from html.parser import HTMLParser
 from time import monotonic
@@ -65,9 +66,11 @@ POOL_CACHE_MAX_ENTRIES = 32
 POST_CACHE_MAX_ENTRIES = 64
 
 
-async def run_in_thread(function, *args):
+async def run_in_thread(function, *args, **kwargs):
     """Keep catalog parsing and image rendering off the event loop."""
     loop = asyncio.get_running_loop()
+    if kwargs:
+        return await loop.run_in_executor(None, partial(function, *args, **kwargs))
     return await loop.run_in_executor(None, function, *args)
 
 
@@ -422,6 +425,41 @@ class HearthstoneData:
         if status == 404:
             return None
         raise SourceError(f"HearthstoneJSON 原画响应异常 HTTP {status}")
+
+    async def fetch_avatar(self, qq: str) -> Optional[bytes]:
+        qq = (qq or "").strip()
+        if not (5 <= len(qq) <= 13 and qq.isascii() and qq.isdecimal()):
+            return None
+        if self._closed:
+            return None
+        if self._session is None:
+            self._session = aiohttp.ClientSession(
+                connector=aiohttp.TCPConnector(limit=12, limit_per_host=8),
+                trust_env=True,
+                headers={"User-Agent": "AstrBot-Jimi-Hearthstone/2.0"},
+            )
+        url = f"https://q1.qlogo.cn/g?b=qq&nk={qq}&s=640"
+        try:
+            async with self._session.get(
+                url,
+                timeout=aiohttp.ClientTimeout(total=6, sock_connect=4),
+                allow_redirects=True,
+            ) as response:
+                if response.status != 200:
+                    return None
+                body = bytearray()
+                async for chunk in response.content.iter_chunked(65536):
+                    body.extend(chunk)
+                    if len(body) > 1024 * 1024:
+                        return None
+                data = bytes(body)
+                if data.startswith(b"\xff\xd8\xff") or data.startswith(
+                    b"\x89PNG\r\n\x1a\n"
+                ):
+                    return data
+                return None
+        except (aiohttp.ClientError, asyncio.TimeoutError):
+            return None
 
     async def tiles(self, card_ids: Set[str]) -> Dict[str, bytes]:
         if self._closed:

@@ -1,7 +1,23 @@
 name: astrbot_plugin_jimi_hearthstone
 display_name: 基米炉石传说助手
-desc: 将炉石传说卡组代码转为图片，查询单卡图片、近期卡组榜与随机卡组，支持群聊定时推送随机卡组与卡牌「残图 & 线索」猜猜乐。
-version: v1.8.0
+short_desc: 炉石卡组出图、单卡/卡组榜查询、模拟开包、傻龙电影院、残图猜卡、真假炉石卡与 AI 造卡锐评。
+desc: |
+  一站式炉石传说 QQ 群聊与全平台助手插件：
+  - 卡组代码转高清卡组图（含备牌）、中英文单卡与衍生卡查询、近期传说卡组榜、多维度随机卡组及定时群推；
+  - 模拟开包与五连抽（严格复刻暴雪保底/金卡/异画概率）、欧非鉴定；
+  - 尤格萨隆电影院与群友 30 血傻龙 PVP 决斗战报长图；
+  - 残图 & 线索猜猜乐与深色炉石群排行榜；
+  - 群友头像 DIY 仿真炉石造卡、1 分卡平衡锐评、真假炉石卡大挑战与卡组毒舌锐评。
+version: v2.0.0
 author: 基米
 repo: https://github.com/invincibility707/invincibility707-astrbot_plugin_jimi_hearthstone
-
+category: game
+astrbot_version: ">=4.0.0"
+support_platforms:
+  - aiocqhttp
+tags:
+  - hearthstone
+  - 炉石传说
+  - 卡组
+  - 抽卡
+  - 群聊游戏

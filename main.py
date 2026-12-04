@@ -18,6 +18,14 @@ try:
 except ImportError:
     StarTools = None
 
+from .deck_roast import (
+    audit_deck,
+    format_deck_roast_message,
+    generate_deck_roast,
+)
+from .diy_card import generate_diy_card, generate_diy_review
+from .diy_render import render_diy_card
+from .fun_store import PackPityStore, TrueFalseStore
 from .guess_card import (
     POINTS_BY_STAGE,
     VISUAL_MODE_NAMES,
@@ -53,6 +61,14 @@ from .hearthstone_data import (
     name_key,
     run_in_thread,
 )
+from .menu_render import format_help_menu_text, render_help_menu
+from .pack_render import render_five_packs, render_single_pack
+from .pack_sim import (
+    build_packable_pools,
+    format_luck_report,
+    open_packs,
+    resolve_pack_selection,
+)
 from .random_decks import (
     RANDOM_DAYS,
     DeckCandidate,
@@ -63,6 +79,18 @@ from .random_decks import (
 from .render import FontUnavailable, render_deck
 from .schedule_utils import next_scheduled_run, resolve_group_umos
 from .settings import Settings
+from .true_false import (
+    TrueFalseChallenge,
+    generate_true_false_challenge,
+    parse_tf_vote,
+    select_obscure_candidates,
+)
+from .yogg_render import render_yogg_duel_report, render_yogg_solo_report
+from .yogg_sim import (
+    collect_yogg_spells,
+    simulate_yogg_duel,
+    simulate_yogg_solo,
+)
 
 PLUGIN_NAME = "基米炉石传说助手"
 PLUGIN_ID = "astrbot_plugin_jimi_hearthstone"
@@ -114,6 +142,21 @@ class GuessSession:
     finished: bool = False
 
 
+@dataclass
+class TrueFalseSession:
+    session_key: Tuple[str, str, str]
+    reply_umo: str
+    group_id: str
+    starter_id: str
+    starter_name: str
+    challenge: TrueFalseChallenge
+    started_at: float
+    votes: Dict[str, Tuple[str, bool]] = field(default_factory=dict)
+    timeout_task: Optional[asyncio.Task] = None
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    finished: bool = False
+
+
 def command_body(event: AstrMessageEvent) -> str:
     # AstrBot 负责匹配命令，保留原消息可读取多词卡名和游戏复制的多行套牌。
     parts = event.get_message_str().split(maxsplit=1)
@@ -143,7 +186,12 @@ class JimiHearthstone(Star):
         self._guess_index_cache: Optional[
             Tuple[int, int, GuessCatalogIndex]
         ] = None
-        self._guess_store = GuessLeaderboardStore(_resolve_plugin_data_dir())
+        data_dir = _resolve_plugin_data_dir()
+        self._guess_store = GuessLeaderboardStore(data_dir)
+        self._pack_store = PackPityStore(data_dir)
+        self._tf_store = TrueFalseStore(data_dir)
+        self._tf_sessions: Dict[Tuple[str, str, str], TrueFalseSession] = {}
+        self._cooldowns: Dict[Tuple[str, str], float] = {}
         self._terminated = False
         self._scheduler_task: Optional[asyncio.Task] = None
         self._schedule_send_delay = SCHEDULE_SEND_DELAY_RANGE
@@ -259,16 +307,17 @@ class JimiHearthstone(Star):
 
     @filter.command("炉石")
     async def hearthstone_help(self, event: AstrMessageEvent):
-        """查看基米炉石传说助手的命令。"""
-        yield event.plain_result(
-            f"{PLUGIN_NAME}\n"
-            "/炉石卡组 <卡组代码>  生成卡组图片\n"
-            "/炉石单卡 <卡名>  查询单卡图片\n"
-            f"{self._deck_list_usage}\n"
-            "/随机卡组 [标准|狂野] [娱乐|上分|快攻|控制|组合技|宇宙|40|任务] [职业] [1天|7天|30天|90天]\n"
-            "/猜卡 [热门|标准|狂野|传说|全卡池] [裁剪|马赛克|剪影]  残图线索猜猜乐（/猜卡提示、/不猜了、/猜卡榜）\n"
-            "例如：/炉石单卡 火球术、/炉石卡组榜 狂野 7天 2、/随机卡组 娱乐、/猜卡"
-        )
+        """查看基米炉石传说助手的图形化功能菜单。"""
+        try:
+            picture = await run_in_thread(
+                render_help_menu, self.settings, self.settings.font_file
+            )
+        except (FontUnavailable, OSError) as exc:
+            logger.warning(f"炉石功能菜单图渲染失败，降级为文本：{exc}")
+            yield event.plain_result(format_help_menu_text(self.settings))
+            return
+        yield event.chain_result([Image.fromBytes(picture)])
+        del picture
 
     @filter.command("炉石卡组")
     async def deck_image(self, event: AstrMessageEvent):
@@ -1204,17 +1253,29 @@ class JimiHearthstone(Star):
 
     @filter.event_message_type(filter.EventMessageType.ALL)
     async def on_guess_message(self, event: AstrMessageEvent):
-        if not self._guess_sessions:
+        if not self._guess_sessions and not self._tf_sessions:
             return
         session_key, _, group_id, sender_id, sender_name = (
             self._guess_session_identity(event)
         )
-        session = self._guess_sessions.get(session_key)
-        if session is None or session.finished:
-            return
-
         raw_text = (event.get_message_str() or "").strip()
         if not raw_text or raw_text[0] in ("/", "!", "！", "\\"):
+            return
+
+        # 1. Handle active True/False card betting votes first.
+        tf_session = self._tf_sessions.get(session_key)
+        if tf_session is not None and not tf_session.finished:
+            vote = parse_tf_vote(raw_text)
+            if vote is not None:
+                async with tf_session.lock:
+                    if not tf_session.finished:
+                        tf_session.votes[sender_id or sender_name] = (sender_name, vote)
+                        event.stop_event()
+                return
+
+        # 2. Handle active distorted-art card guess round.
+        session = self._guess_sessions.get(session_key)
+        if session is None or session.finished:
             return
 
         need_english = bool(_ASCII_LETTER_RE.search(raw_text))
@@ -1286,6 +1347,634 @@ class JimiHearthstone(Star):
             )
             yield event.chain_result(content)
 
+    # ---- v2.0.0: Cooldown, @ extraction, Pack, Yogg, DIY, True/False, Deck Roast ----
+
+    def _check_cooldown(
+        self, feature: str, scope_key: str, seconds: int
+    ) -> Optional[int]:
+        if seconds <= 0:
+            return None
+        now = monotonic()
+        if len(self._cooldowns) > 512:
+            self._cooldowns = {k: v for k, v in self._cooldowns.items() if v > now}
+        key = (feature, scope_key)
+        until = self._cooldowns.get(key, 0.0)
+        if until > now:
+            return max(1, int(until - now + 0.99))
+        self._cooldowns[key] = now + seconds
+        return None
+
+    def _extract_at_target(self, event: AstrMessageEvent) -> Tuple[str, str]:
+        """Extract first non-bot @mention (qq, display_name) from AstrBot message chain."""
+        self_id = str(
+            (event.get_self_id() if callable(getattr(event, "get_self_id", None)) else "")
+            or ""
+        ).strip()
+        msg_obj = getattr(event, "message_obj", None)
+        chain = getattr(msg_obj, "message", None)
+        if isinstance(chain, list):
+            for comp in chain:
+                if type(comp).__name__ == "At" or hasattr(comp, "qq"):
+                    qq = str(getattr(comp, "qq", "") or "").strip()
+                    if not qq or qq == self_id or qq.casefold() == "all":
+                        continue
+                    name = str(getattr(comp, "name", "") or "").strip().lstrip("@")
+                    return qq, (name or f"群友{qq[-4:]}")
+        return "", ""
+
+    @staticmethod
+    def _strip_at_tokens(body: str, target_qq: str, target_name: str) -> str:
+        text = body.strip()
+        if target_qq:
+            text = re.sub(rf"@\s*{re.escape(target_qq)}\b", "", text)
+        if target_name:
+            text = re.sub(rf"@\s*{re.escape(target_name)}", "", text)
+        text = re.sub(r"\[CQ:at,[^\]]+\]", "", text)
+        return " ".join(text.split())
+
+    async def _random_class_artwork(
+        self, catalog: Dict[int, Card], card_class: str
+    ) -> Optional[bytes]:
+        candidates = [
+            c
+            for c in catalog.values()
+            if c.collectible
+            and c.card_type in {"MINION", "SPELL", "WEAPON", "LOCATION", "HERO"}
+            and c.card_class == card_class
+        ]
+        if not candidates:
+            candidates = [
+                c
+                for c in catalog.values()
+                if c.collectible and c.card_type == "MINION"
+            ]
+        random.shuffle(candidates)
+        for card in candidates[:5]:
+            try:
+                art = await self.data.card_artwork(card.id, resolution=512)
+            except SourceError:
+                continue
+            if art is not None:
+                return art
+        return None
+
+    async def _run_open_packs(self, event: AstrMessageEvent, count: int):
+        if not self.settings.pack_enabled:
+            yield event.plain_result("模拟开包功能已在插件配置中关闭。")
+            return
+        _, _, _, sender_id, sender_name = self._guess_session_identity(event)
+        user_key = sender_id or sender_name
+
+        try:
+            catalog = await self.data.catalog("zhCN")
+        except SourceError as exc:
+            logger.warning(f"模拟开包加载卡牌目录失败：{exc}")
+            yield event.plain_result("暂时无法读取炉石卡牌资料，请稍后再试。")
+            return
+
+        pools = await run_in_thread(build_packable_pools, catalog)
+        selection, error = resolve_pack_selection(command_body(event).split(), pools)
+        if error or selection is None:
+            yield event.plain_result(error or "开包参数无效。")
+            return
+
+        wait = self._check_cooldown("pack", user_key, self.settings.pack_cooldown_seconds)
+        if wait is not None:
+            yield event.plain_result(f"开包手速太快啦，请 {wait} 秒后再抽。")
+            return
+
+        set_code, set_name, is_golden = selection
+        pity_key = f"GOLD:{set_code}" if is_golden else set_code
+        pity = await self._pack_store.get_pity(user_key, pity_key)
+        batch = open_packs(
+            set_code=set_code,
+            set_name=set_name,
+            pool=pools[set_code],
+            pity=pity,
+            count=count,
+            is_golden_pack=is_golden,
+        )
+        best_pack = max(p.dust for p in batch.packs)
+        await self._pack_store.update_after_open(
+            user_id=user_key,
+            display_name=sender_name,
+            pity_key=pity_key,
+            new_pity=batch.new_pity,
+            packs_opened=len(batch.packs),
+            total_dust=batch.total_dust,
+            legendaries=batch.legendaries,
+            golden_legendaries=batch.golden_legendaries,
+            signatures=batch.signatures,
+            epics=batch.epics,
+            best_pack_dust=best_pack,
+        )
+
+        # Fetch unique card renders concurrently (256px is crisp and fast for 5/25 card layouts).
+        unique_ids = sorted({c.card.id for p in batch.packs for c in p.cards})
+
+        async def _get_png(cid: str) -> Tuple[str, Optional[bytes]]:
+            try:
+                return cid, await self.data.card_image(cid, resolution=256)
+            except SourceError:
+                return cid, None
+
+        fetched = await asyncio.gather(*(_get_png(cid) for cid in unique_ids))
+        card_images = {cid: data for cid, data in fetched if data}
+
+        renderer = render_single_pack if len(batch.packs) == 1 else render_five_packs
+        try:
+            picture = await run_in_thread(
+                renderer, sender_name, batch, card_images, self.settings.font_file
+            )
+        except (FontUnavailable, OSError) as exc:
+            logger.warning(f"模拟开包出图失败，降级为文本：{exc}")
+            lines = [
+                f"{sender_name} 开启《{batch.set_name}》{'金包' if is_golden else '卡包'} ×{len(batch.packs)}（共 {batch.total_dust} 尘）"
+            ]
+            for idx, pack in enumerate(batch.packs, start=1):
+                names = "、".join(
+                    f"{'★' if c.rarity == 'LEGENDARY' else ''}{'异画' if c.is_signature else '金' if c.is_golden else ''}{c.card.name}"
+                    for c in pack.cards
+                )
+                lines.append(f"#{idx}（{pack.dust}尘）：{names}")
+            lines.append(f"欧非鉴定：{batch.verdict}\n{batch.pity_hint}")
+            yield event.plain_result("\n".join(lines))
+            return
+
+        yield event.chain_result([Image.fromBytes(picture)])
+        del picture, card_images
+
+    @filter.command("开包", alias={"炉石开包"})
+    async def open_one_pack(self, event: AstrMessageEvent):
+        """模拟开启 1 包炉石卡牌并生成炫光开包图。"""
+        async for reply in self._run_open_packs(event, 1):
+            yield reply
+
+    @filter.command("五连抽", alias={"炉石五连抽"})
+    async def open_five_packs(self, event: AstrMessageEvent):
+        """模拟五连开包并拼接单张 5×5 总览结算图。"""
+        async for reply in self._run_open_packs(event, 5):
+            yield reply
+
+    @filter.command("欧非鉴定", alias={"开包记录"})
+    async def pack_luck_report(self, event: AstrMessageEvent):
+        """查看个人累计开包统计、出橙率与保底进度。"""
+        if not self.settings.pack_enabled:
+            yield event.plain_result("模拟开包功能已在插件配置中关闭。")
+            return
+        _, _, _, sender_id, sender_name = self._guess_session_identity(event)
+        profile = await self._pack_store.get_profile(sender_id or sender_name)
+        yield event.plain_result(format_luck_report(profile, sender_name))
+
+    @filter.command("下傻龙", alias={"尤格萨隆", "傻龙电影院"})
+    async def yogg_solo(self, event: AstrMessageEvent):
+        """尤格萨隆单人施法电影院，随机连放真实炉石法术并生成结算长图。"""
+        if not self.settings.yogg_enabled:
+            yield event.plain_result("尤格萨隆电影院功能已在插件配置中关闭。")
+            return
+        body = command_body(event)
+        spell_count = self.settings.yogg_default_spells
+        if body:
+            tok = body.split()[0]
+            if not (tok.isascii() and tok.isdecimal()):
+                yield event.plain_result("用法：/下傻龙 [法术数 1~20]，例如 /下傻龙 12")
+                return
+            spell_count = int(tok)
+            if not 1 <= spell_count <= 20:
+                yield event.plain_result("单场电影法术数请设在 1 到 20 之间。")
+                return
+
+        session_key, _, _, _, sender_name = self._guess_session_identity(event)
+        wait = self._check_cooldown(
+            "yogg", str(session_key), self.settings.yogg_cooldown_seconds
+        )
+        if wait is not None:
+            yield event.plain_result(f"古神刚演完一场正在歇息，请 {wait} 秒后再赞美尤格萨隆。")
+            return
+
+        try:
+            catalog = await self.data.catalog("zhCN")
+        except SourceError as exc:
+            logger.warning(f"傻龙电影院加载目录失败：{exc}")
+            yield event.plain_result("暂时无法读取炉石法术池，请稍后再试。")
+            return
+
+        spells = await run_in_thread(collect_yogg_spells, catalog)
+        if not spells:
+            yield event.plain_result("法术池为空，暂时无法开演。")
+            return
+
+        report = simulate_yogg_solo(spells, spell_count, sender_name)
+        yogg_art = None
+        try:
+            yogg_art = await self.data.card_artwork("OG_134", resolution=256)
+        except SourceError:
+            pass
+
+        try:
+            picture = await run_in_thread(
+                render_yogg_solo_report, report, yogg_art, self.settings.font_file
+            )
+        except (FontUnavailable, OSError) as exc:
+            logger.warning(f"傻龙电影院出图失败，降级为文本：{exc}")
+            lines = [f"【尤格萨隆电影院 · {sender_name}】"]
+            lines.extend(
+                f"{log.actor} [{log.spell_cost}费]《{log.spell_name}》：{log.summary}"
+                for log in report.logs
+            )
+            lines.append(f"{report.end_reason}\n总评：{report.verdict}")
+            yield event.plain_result("\n".join(lines))
+            return
+
+        yield event.chain_result([Image.fromBytes(picture)])
+        del picture
+
+    @filter.command("傻龙决斗", alias={"尤格决斗"})
+    async def yogg_duel(self, event: AstrMessageEvent):
+        """群友 30 血即时傻龙 PVP 决斗。"""
+        if not self.settings.yogg_enabled:
+            yield event.plain_result("尤格萨隆决斗功能已在插件配置中关闭。")
+            return
+        session_key, _, _, sender_id, sender_name = self._guess_session_identity(event)
+        target_qq, target_name = self._extract_at_target(event)
+        body = self._strip_at_tokens(command_body(event), target_qq, target_name)
+        if not target_qq and body:
+            target_name = body.split()[0][:16]
+        if not target_name:
+            yield event.plain_result("用法：/傻龙决斗 @一位群友（也可填对手名字）")
+            return
+        if target_qq and sender_id and target_qq == sender_id:
+            yield event.plain_result("不能跟自己决斗，请 @ 一位群友来场古神对轰！")
+            return
+
+        wait = self._check_cooldown(
+            "yogg_duel", str(session_key), self.settings.yogg_cooldown_seconds
+        )
+        if wait is not None:
+            yield event.plain_result(f"决斗场刚散场，请 {wait} 秒后再开一局。")
+            return
+
+        try:
+            catalog = await self.data.catalog("zhCN")
+        except SourceError as exc:
+            logger.warning(f"傻龙决斗加载目录失败：{exc}")
+            yield event.plain_result("暂时无法读取炉石法术池，请稍后再试。")
+            return
+
+        spells = await run_in_thread(collect_yogg_spells, catalog)
+        if not spells:
+            yield event.plain_result("法术池为空，暂时无法决斗。")
+            return
+
+        report = simulate_yogg_duel(spells, sender_name, target_name)
+        p1_av, p2_av = await asyncio.gather(
+            self.data.fetch_avatar(sender_id),
+            self.data.fetch_avatar(target_qq),
+        )
+        try:
+            picture = await run_in_thread(
+                render_yogg_duel_report, report, p1_av, p2_av, self.settings.font_file
+            )
+        except (FontUnavailable, OSError) as exc:
+            logger.warning(f"傻龙决斗出图失败，降级为文本：{exc}")
+            lines = [f"【傻龙决斗】{report.p1_name} ({report.p1_hp}血) VS {report.p2_name} ({report.p2_hp}血)"]
+            lines.extend(
+                f"#{log.step_no} {report.p1_name if log.actor == 'P1' else report.p2_name} 《{log.spell_name}》：{log.summary}"
+                for log in report.logs[:12]
+            )
+            lines.append(f"总评：{report.verdict}")
+            yield event.plain_result("\n".join(lines))
+            return
+
+        yield event.chain_result([Image.fromBytes(picture)])
+        del picture
+
+    @filter.command("造卡", alias={"群友造卡"})
+    async def diy_make_card(self, event: AstrMessageEvent):
+        """给群友或自己制作仿真炉石卡牌图。"""
+        if not self.settings.diy_enabled:
+            yield event.plain_result("DIY 造卡工坊功能已在插件配置中关闭。")
+            return
+        _, reply_umo, _, sender_id, sender_name = self._guess_session_identity(event)
+        target_qq, target_name = self._extract_at_target(event)
+        prompt = self._strip_at_tokens(command_body(event), target_qq, target_name)
+        if not prompt:
+            yield event.plain_result(
+                "用法：/造卡 [@某群友] <群梗或创意>\n例如：/造卡 @张三 每次打牌必伏笔"
+            )
+            return
+
+        wait = self._check_cooldown(
+            "diy", sender_id or sender_name, self.settings.diy_cooldown_seconds
+        )
+        if wait is not None:
+            yield event.plain_result(f"造卡工坊冷却中，请 {wait} 秒后再试。")
+            return
+
+        use_qq = target_qq or sender_id
+        use_name = target_name or sender_name
+        (spec, _), avatar = await asyncio.gather(
+            generate_diy_card(self.context, reply_umo, use_name, prompt),
+            self.data.fetch_avatar(use_qq),
+        )
+        artwork = avatar
+        if artwork is None:
+            try:
+                catalog = await self.data.catalog("zhCN")
+                artwork = await self._random_class_artwork(catalog, spec.card_class)
+            except SourceError:
+                artwork = None
+
+        try:
+            picture = await run_in_thread(
+                render_diy_card,
+                spec,
+                artwork,
+                header_badge="炉石 DIY 造卡工坊",
+                font_file=self.settings.font_file,
+            )
+        except (FontUnavailable, OSError) as exc:
+            logger.warning(f"DIY 造卡出图失败：{exc}")
+            yield event.plain_result(
+                f"【{spec.name}】{spec.cost}费 {spec.attack or ''}/{spec.health or ''}\n"
+                f"{spec.text}\n「{spec.flavor}」"
+            )
+            return
+
+        yield event.chain_result([Image.fromBytes(picture)])
+        del picture
+
+    @filter.command("评卡", alias={"打分卡", "DIY评卡"})
+    async def diy_rate_card(self, event: AstrMessageEvent):
+        """将口胡 DIY 卡牌渲染为仿真卡图并给出营地老哥 1~5 分毒舌评测。"""
+        if not self.settings.diy_enabled:
+            yield event.plain_result("DIY 造卡与评卡功能已在插件配置中关闭。")
+            return
+        _, reply_umo, _, sender_id, sender_name = self._guess_session_identity(event)
+        target_qq, target_name = self._extract_at_target(event)
+        desc = self._strip_at_tokens(command_body(event), target_qq, target_name)
+        if not desc:
+            yield event.plain_result(
+                "用法：/评卡 <你的口胡 DIY 卡牌描述>\n例如：/评卡 3费 4/5 战士随从 战吼：抽两张牌"
+            )
+            return
+
+        wait = self._check_cooldown(
+            "diy_rate", sender_id or sender_name, self.settings.diy_cooldown_seconds
+        )
+        if wait is not None:
+            yield event.plain_result(f"平衡设计师正在喝咖啡，请 {wait} 秒后再提交新卡。")
+            return
+
+        spec, review, _ = await generate_diy_review(self.context, reply_umo, desc)
+        artwork = await self.data.fetch_avatar(target_qq) if target_qq else None
+        if artwork is None:
+            try:
+                catalog = await self.data.catalog("zhCN")
+                artwork = await self._random_class_artwork(catalog, spec.card_class)
+            except SourceError:
+                artwork = None
+
+        try:
+            picture = await run_in_thread(
+                render_diy_card,
+                spec,
+                artwork,
+                review=review,
+                header_badge="1 分卡打脸评测",
+                font_file=self.settings.font_file,
+            )
+        except (FontUnavailable, OSError) as exc:
+            logger.warning(f"DIY 评卡出图失败：{exc}")
+            yield event.plain_result(
+                f"【{spec.name}】评分：{review.score}/5（{review.verdict_tag}）\n{review.comment}"
+            )
+            return
+
+        yield event.chain_result([Image.fromBytes(picture)])
+        del picture
+
+    def _finish_tf_session(self, session: TrueFalseSession):
+        session.finished = True
+        if self._tf_sessions.get(session.session_key) is session:
+            self._tf_sessions.pop(session.session_key, None)
+        task, session.timeout_task = session.timeout_task, None
+        if task is not None and task is not asyncio.current_task() and not task.done():
+            task.cancel()
+
+    async def _settle_tf_session(self, session: TrueFalseSession) -> list:
+        challenge = session.challenge
+        verdict = "✅ 答案揭晓：这是一张【真卡】！" if challenge.is_real else "❌ 答案揭晓：这是一张【假卡】！"
+
+        winners: List[str] = []
+        losers: List[str] = []
+        outcomes: List[Tuple[str, str, bool]] = []
+        for uid, (uname, vote) in session.votes.items():
+            ok = vote == challenge.is_real
+            outcomes.append((uid, uname, ok))
+            (winners if ok else losers).append(uname)
+
+        if session.group_id and outcomes:
+            await self._tf_store.record_round(session.group_id, outcomes)
+
+        lines = [verdict, f"解析：{challenge.explanation}"]
+        if not session.votes:
+            lines.append("本局无人下注，大家都选择观望。")
+        else:
+            lines.append(
+                f"🔥 火眼金睛（{len(winners)}）：{'、'.join(winners) if winners else '全军覆没'}"
+            )
+            lines.append(
+                f"🤡 翻车老玩家（{len(losers)}）：{'、'.join(losers) if losers else '无人翻车'}"
+            )
+        return await self._reveal_card_content(challenge.source_card, "\n".join(lines))
+
+    async def _tf_timeout_watcher(self, session: TrueFalseSession):
+        try:
+            await asyncio.sleep(self.settings.tf_vote_seconds)
+        except asyncio.CancelledError:
+            return
+        async with session.lock:
+            if session.finished or self._terminated:
+                return
+            self._finish_tf_session(session)
+            content = await self._settle_tf_session(session)
+            if session.reply_umo:
+                try:
+                    await self.context.send_message(
+                        session.reply_umo, MessageChain(content)
+                    )
+                except Exception as exc:
+                    logger.warning(f"{PLUGIN_NAME}真假炉石卡自动开奖发送失败：{exc}")
+
+    @filter.command("真假卡", alias={"真假炉石卡", "辨真假"})
+    async def start_true_false(self, event: AstrMessageEvent):
+        """开启一局 25 秒限时「真假炉石卡」大挑战。"""
+        if not self.settings.tf_enabled:
+            yield event.plain_result("真假炉石卡功能已在插件配置中关闭。")
+            return
+        session_key, reply_umo, group_id, sender_id, sender_name = (
+            self._guess_session_identity(event)
+        )
+        active = self._tf_sessions.get(session_key)
+        if active is not None and not active.finished:
+            yield event.plain_result("当前已有进行中的真假炉石卡挑战，直接发送「真」或「假」下注，或发 /开奖 提前揭晓！")
+            return
+
+        wait = self._check_cooldown(
+            "true_false", str(session_key), self.settings.tf_cooldown_seconds
+        )
+        if wait is not None:
+            yield event.plain_result(f"刚考完一题老玩家正在缓神，请 {wait} 秒后再开新题。")
+            return
+
+        try:
+            catalog = await self.data.catalog("zhCN")
+        except SourceError as exc:
+            logger.warning(f"真假卡加载目录失败：{exc}")
+            yield event.plain_result("暂时无法读取炉石卡牌资料，请稍后再试。")
+            return
+
+        pool = await run_in_thread(select_obscure_candidates, catalog)
+        if not pool:
+            yield event.plain_result("暂无可用冷门题库，请稍后再试。")
+            return
+
+        random.shuffle(pool)
+        donor: Optional[Card] = None
+        artwork: Optional[bytes] = None
+        for cand in pool[:GUESS_ART_MAX_ATTEMPTS]:
+            try:
+                art = await self.data.card_artwork(cand.id, resolution=512)
+            except SourceError:
+                continue
+            if art is not None:
+                donor = cand
+                artwork = art
+                break
+
+        if donor is None or artwork is None:
+            yield event.plain_result("暂时无法获取卡牌原画，请稍后再试。")
+            return
+
+        is_real = random.random() < 0.5
+        challenge = await generate_true_false_challenge(
+            self.context, reply_umo, donor, is_real=is_real
+        )
+        try:
+            picture = await run_in_thread(
+                render_diy_card,
+                challenge.display_spec,
+                artwork,
+                header_badge="真假炉石卡大挑战",
+                show_flavor=False,
+                font_file=self.settings.font_file,
+            )
+        except (FontUnavailable, OSError) as exc:
+            logger.warning(f"真假炉石卡出图失败：{exc}")
+            yield event.plain_result("真假卡渲染需要中文字体，请检查服务器字体配置。")
+            return
+
+        if session_key in self._tf_sessions and not self._tf_sessions[session_key].finished:
+            yield event.plain_result("当前已有进行中的真假炉石卡挑战，请直接发送「真」或「假」下注！")
+            return
+
+        session = TrueFalseSession(
+            session_key=session_key,
+            reply_umo=reply_umo,
+            group_id=group_id,
+            starter_id=sender_id,
+            starter_name=sender_name,
+            challenge=challenge,
+            started_at=monotonic(),
+        )
+        self._tf_sessions[session_key] = session
+        session.timeout_task = asyncio.create_task(self._tf_timeout_watcher(session))
+
+        intro = (
+            f"【真假炉石卡大挑战】老玩家自信鉴定开始！\n"
+            f"请在 {self.settings.tf_vote_seconds} 秒内直接发送「真」或「假」下注（可改票，超时自动开奖，也可发 /开奖 提前揭晓）！"
+        )
+        yield event.chain_result([Plain(intro), Image.fromBytes(picture)])
+        del picture
+
+    @filter.command("开奖", alias={"揭晓真假"})
+    async def settle_true_false_now(self, event: AstrMessageEvent):
+        """提前揭晓当前真假炉石卡挑战结果。"""
+        session_key, _, _, sender_id, _ = self._guess_session_identity(event)
+        session = self._tf_sessions.get(session_key)
+        if session is None or session.finished:
+            yield event.plain_result("当前没有进行中的真假炉石卡挑战，发送 /真假卡 开始一局。")
+            return
+        async with session.lock:
+            if session.finished:
+                return
+            elapsed = monotonic() - session.started_at
+            if (
+                elapsed < 8.0
+                and sender_id != session.starter_id
+                and not self._is_admin_event(event, sender_id)
+            ):
+                yield event.plain_result("刚开题不到 8 秒，给群友留点看卡时间吧（开局者或管理员可立即开奖）。")
+                return
+            self._finish_tf_session(session)
+            content = await self._settle_tf_session(session)
+            yield event.chain_result(content)
+
+    @filter.command("锐评卡组", alias={"炉石锐评"})
+    async def roast_deck_cmd(self, event: AstrMessageEvent):
+        """精确解析卡组造价/曲线/针对卡并由大模型毒舌锐评，随附卡组图。"""
+        if not self.settings.roast_enabled:
+            yield event.plain_result("卡组毒舌锐评功能已在插件配置中关闭。")
+            return
+        body = command_body(event)
+        if not body:
+            yield event.plain_result("用法：/锐评卡组 <卡组代码>")
+            return
+
+        try:
+            deck = decode_deck(body)
+        except InvalidDeck:
+            yield event.plain_result("无法识别卡组代码，请从游戏里重新复制后发送。")
+            return
+
+        _, reply_umo, _, sender_id, sender_name = self._guess_session_identity(event)
+        wait = self._check_cooldown(
+            "roast", sender_id or sender_name, self.settings.roast_cooldown_seconds
+        )
+        if wait is not None:
+            yield event.plain_result(f"嘴炮充能中，请 {wait} 秒后再发卡组来挨骂。")
+            return
+
+        try:
+            catalog, tiles = await self._deck_art([deck])
+        except SourceError as exc:
+            logger.warning(f"卡组锐评读取资料失败：{exc}")
+            yield event.plain_result("暂时无法读取炉石卡牌资料，请稍后再试。")
+            return
+
+        audit = audit_deck(deck, catalog)
+        roast_task = asyncio.create_task(
+            generate_deck_roast(self.context, reply_umo, audit)
+        )
+        picture: Optional[bytes] = None
+        try:
+            picture = await run_in_thread(
+                render_deck, deck, catalog, tiles, self.settings.font_file
+            )
+        except (FontUnavailable, OSError) as exc:
+            logger.warning(f"卡组锐评附图渲染失败，仅发送文字锐评：{exc}")
+        finally:
+            del catalog, tiles
+
+        roast_text, _ = await roast_task
+        message = format_deck_roast_message(audit, roast_text)
+        content: list = [Plain(message)]
+        if picture is not None:
+            content.append(Image.fromBytes(picture))
+            del picture
+        yield event.chain_result(content)
+
     async def terminate(self):
         self._terminated = True
         task, self._scheduler_task = self._scheduler_task, None
@@ -1293,7 +1982,7 @@ class JimiHearthstone(Star):
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
 
-        guess_tasks = []
+        bg_tasks = []
         current = asyncio.current_task()
         for session in tuple(self._guess_sessions.values()):
             session.finished = True
@@ -1302,12 +1991,21 @@ class JimiHearthstone(Star):
                 setattr(session, attr, None)
                 if t is not None and t is not current:
                     t.cancel()
-                    guess_tasks.append(t)
+                    bg_tasks.append(t)
+        for tf_session in tuple(self._tf_sessions.values()):
+            tf_session.finished = True
+            t = tf_session.timeout_task
+            tf_session.timeout_task = None
+            if t is not None and t is not current:
+                t.cancel()
+                bg_tasks.append(t)
         self._guess_sessions.clear()
+        self._tf_sessions.clear()
         self._recent_guess_cards.clear()
+        self._cooldowns.clear()
         self._guess_index_cache = None
-        if guess_tasks:
-            await asyncio.gather(*guess_tasks, return_exceptions=True)
+        if bg_tasks:
+            await asyncio.gather(*bg_tasks, return_exceptions=True)
 
         self._recent_random_picks.clear()
         await self.data.close()

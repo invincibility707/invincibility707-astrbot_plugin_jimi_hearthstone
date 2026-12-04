@@ -55,6 +55,18 @@ class Settings:
     guess_wrong_per_hint: int = 3
     guess_timeout_seconds: int = 180
     guess_use_llm_riddle: bool = True
+    pack_enabled: bool = True
+    pack_cooldown_seconds: int = 5
+    yogg_enabled: bool = True
+    yogg_default_spells: int = 10
+    yogg_cooldown_seconds: int = 5
+    diy_enabled: bool = True
+    diy_cooldown_seconds: int = 15
+    tf_enabled: bool = True
+    tf_vote_seconds: int = 25
+    tf_cooldown_seconds: int = 15
+    roast_enabled: bool = True
+    roast_cooldown_seconds: int = 15
     show_hero: bool = True
     show_card_art: bool = True
     font_file: str = ""
@@ -77,6 +89,11 @@ class Settings:
         random_deck = _group(config, "random_deck")
         schedule = _group(config, "random_deck_schedule")
         guess = _group(config, "card_guess")
+        pack = _group(config, "pack_sim")
+        yogg = _group(config, "yogg_cinema")
+        diy = _group(config, "diy_workshop")
+        tf = _group(config, "true_false")
+        roast = _group(config, "deck_roast")
         deck = _group(config, "deck_image")
         card = _group(config, "card_image")
         cache = _group(config, "cache")
@@ -130,6 +147,32 @@ class Settings:
                 guess, "timeout_seconds", defaults.guess_timeout_seconds, 30, 600
             ),
             guess_use_llm_riddle=_flag(guess, "use_llm_riddle", default=True),
+            pack_enabled=_flag(pack, "enabled", default=True),
+            pack_cooldown_seconds=_integer(
+                pack, "cooldown_seconds", defaults.pack_cooldown_seconds, 0, 300
+            ),
+            yogg_enabled=_flag(yogg, "enabled", default=True),
+            yogg_default_spells=_integer(
+                yogg, "default_spells", defaults.yogg_default_spells, 1, 20
+            ),
+            yogg_cooldown_seconds=_integer(
+                yogg, "cooldown_seconds", defaults.yogg_cooldown_seconds, 0, 300
+            ),
+            diy_enabled=_flag(diy, "enabled", default=True),
+            diy_cooldown_seconds=_integer(
+                diy, "cooldown_seconds", defaults.diy_cooldown_seconds, 0, 300
+            ),
+            tf_enabled=_flag(tf, "enabled", default=True),
+            tf_vote_seconds=_integer(
+                tf, "vote_seconds", defaults.tf_vote_seconds, 10, 120
+            ),
+            tf_cooldown_seconds=_integer(
+                tf, "cooldown_seconds", defaults.tf_cooldown_seconds, 0, 300
+            ),
+            roast_enabled=_flag(roast, "enabled", default=True),
+            roast_cooldown_seconds=_integer(
+                roast, "cooldown_seconds", defaults.roast_cooldown_seconds, 0, 300
+            ),
             show_hero=_flag(deck, "show_hero"),
             show_card_art=_flag(deck, "show_card_art"),
             font_file=_text(deck, "font_file"),
