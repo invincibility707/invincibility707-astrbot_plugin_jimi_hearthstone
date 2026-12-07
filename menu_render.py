@@ -6,6 +6,8 @@ from PIL import Image, ImageDraw, ImageFont
 from .render import fit_text, font_path
 from .settings import Settings
 
+_MENU_VERSION = "v2.0.4"
+
 
 def _menu_sections(settings: Settings) -> List[Tuple[str, str, List[Tuple[str, str]]]]:
     pack_tag = "" if settings.pack_enabled else " [已关]"
@@ -20,9 +22,9 @@ def _menu_sections(settings: Settings) -> List[Tuple[str, str, List[Tuple[str, s
             "查询与卡组工具",
             "#84c3ff",
             [
-                ("/炉石卡组 <代码>", "卡组代码转高清长图（含备牌）"),
-                ("/炉石单卡 <卡名>", "查中/英文单卡与衍生卡图"),
-                ("/炉石卡组榜 [赛制] [天数]", "查近期传说卡组榜"),
+                ("/炉石卡组 · /查卡组 <代码>", "卡组代码转高清长图（含备牌）"),
+                ("/炉石单卡 · /查卡 <卡名>", "查中/英文单卡与衍生卡图（支持 /查单卡）"),
+                ("/炉石卡组榜 · /卡组榜 [赛制]", "查近期标准/狂野传说卡组榜"),
                 ("/随机卡组 [赛制/风格/职业]", "随机抽近期娱乐或上分卡组"),
             ],
         ),
@@ -60,7 +62,7 @@ def _menu_sections(settings: Settings) -> List[Tuple[str, str, List[Tuple[str, s
 
 
 def format_help_menu_text(settings: Settings) -> str:
-    lines = ["基米炉石传说助手 v2.0.2"]
+    lines = [f"基米炉石传说助手 {_MENU_VERSION}"]
     for title, _, items in _menu_sections(settings):
         lines.append(f"\n【{title}】")
         for cmd, desc in items:
@@ -114,7 +116,7 @@ def render_help_menu(settings: Settings, font_file: str = "") -> bytes:
         width=1,
     )
     draw.text(
-        (width - pad - 70, 53), "v2.0.3", font=sub_font, anchor="mm", fill="#ffc178"
+        (width - pad - 70, 53), _MENU_VERSION, font=sub_font, anchor="mm", fill="#ffc178"
     )
     draw.text(
         (pad + 24, 84),

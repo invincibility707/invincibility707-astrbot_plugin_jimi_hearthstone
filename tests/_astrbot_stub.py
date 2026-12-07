@@ -246,8 +246,13 @@ def install_stubs() -> StubLogger:
             EventMessageType = _EventMessageType
 
             @staticmethod
-            def command(*args, **kwargs):
-                return lambda fn: fn
+            def command(name="", *args, alias=None, **kwargs):
+                def _decorator(fn):
+                    fn._cmd_name = name
+                    fn._cmd_aliases = tuple(sorted(alias)) if alias else ()
+                    return fn
+
+                return _decorator
 
             @staticmethod
             def event_message_type(*args, **kwargs):

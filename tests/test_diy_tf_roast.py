@@ -43,7 +43,7 @@ from astrbot_plugin_jimi_hearthstone.llm_helper import (
     parse_llm_json,
     strip_think_blocks,
 )
-from astrbot_plugin_jimi_hearthstone.main import JimiHearthstone
+from astrbot_plugin_jimi_hearthstone.main import JimiHearthstone, command_body
 from astrbot_plugin_jimi_hearthstone.menu_render import (
     format_help_menu_text,
     render_help_menu,
@@ -424,6 +424,76 @@ class TestDiyTrueFalseRoast(unittest.IsolatedAsyncioTestCase):
         )
         png = render_deck(deck, cat, {})
         self.assertTrue(png.startswith(b"\x89PNG"))
+
+    async def test_command_aliases_registration_uniqueness_and_usage(self):
+        # 1. Verify expected aliases on all query & help commands
+        self.assertEqual(JimiHearthstone.hearthstone_help._cmd_name, "炉石")
+        self.assertEqual(set(JimiHearthstone.hearthstone_help._cmd_aliases), {"炉石帮助", "炉石菜单"})
+        self.assertEqual(JimiHearthstone.deck_image._cmd_name, "炉石卡组")
+        self.assertEqual(set(JimiHearthstone.deck_image._cmd_aliases), {"查卡组", "看卡组", "解析卡组"})
+        self.assertEqual(JimiHearthstone.card_image._cmd_name, "炉石单卡")
+        self.assertEqual(set(JimiHearthstone.card_image._cmd_aliases), {"查卡", "查单卡", "单卡", "搜卡"})
+        self.assertEqual(JimiHearthstone.recent_decks._cmd_name, "炉石卡组榜")
+        self.assertEqual(set(JimiHearthstone.recent_decks._cmd_aliases), {"卡组榜", "查卡组榜"})
+
+        # 2. Assert global uniqueness across ALL command names and aliases (zero collisions)
+        seen = {}
+        for attr_name in dir(JimiHearthstone):
+            member = getattr(JimiHearthstone, attr_name)
+            cmd_name = getattr(member, "_cmd_name", None)
+            if not cmd_name:
+                continue
+            for token in (cmd_name, *getattr(member, "_cmd_aliases", ())):
+                self.assertNotIn(
+                    token,
+                    seen,
+                    f"Command/alias collision: '{token}' used by both {seen.get(token)} and {attr_name}",
+                )
+                seen[token] = attr_name
+        self.assertGreaterEqual(len(seen), 35)
+
+        # 3. Verify command_body extraction & end-to-end execution with new aliases
+        self.assertEqual(command_body(FakeEvent("/查卡 雷诺·杰克逊")), "雷诺·杰克逊")
+        self.assertEqual(command_body(FakeEvent("/查单卡 Reno Jackson")), "Reno Jackson")
+        self.assertEqual(command_body(FakeEvent("/查卡组 AAEBAf0GAA==")), "AAEBAf0GAA==")
+        self.assertEqual(
+            command_body(FakeEvent("/查卡组\n### 术士\nAAEBAf0GAA==")),
+            "### 术士\nAAEBAf0GAA==",
+        )
+
+        # Empty-arg usage hints & menu text include primary short aliases and synced version
+        menu_txt = format_help_menu_text(Settings.from_config({}))
+        self.assertIn("v2.0.4", menu_txt)
+        self.assertIn("/查卡", menu_txt)
+        self.assertIn("/查卡组", menu_txt)
+        self.assertIn("/卡组榜", menu_txt)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            set_stub_data_dir(Path(tmp))
+            cat = _sample_catalog_for_v2()
+            plugin = JimiHearthstone(FakeContext(), {})
+            card_png = make_test_png((70, 120, 180), (256, 360))
+
+            async def fake_cat(locale="zhCN"):
+                return cat
+
+            async def fake_img(cid, resolution=512):
+                return card_png
+
+            plugin.data.catalog = fake_cat
+            plugin.data.card_image = fake_img
+
+            r_empty_card = await collect_gen(plugin.card_image(FakeEvent("/查卡")))
+            self.assertIn("/查卡", r_empty_card[0][1])
+
+            r_empty_deck = await collect_gen(plugin.deck_image(FakeEvent("/查卡组")))
+            self.assertIn("/查卡组", r_empty_deck[0][1])
+
+            r_card = await collect_gen(plugin.card_image(FakeEvent("/查单卡 雷诺·杰克逊")))
+            self.assertEqual(r_card[0][0], "chain")
+            self.assertIsInstance(r_card[0][1][0], Image)
+
+            await plugin.terminate()
 
 
 if __name__ == "__main__":

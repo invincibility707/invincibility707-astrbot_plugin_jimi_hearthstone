@@ -172,7 +172,7 @@ class JimiHearthstone(Star):
             self.settings.leaderboard_concurrency
         )
         self._deck_list_usage = (
-            "/炉石卡组榜 [标准|狂野] [1天|7天|30天] [页码]\n"
+            "/炉石卡组榜（或 /卡组榜）[标准|狂野] [1天|7天|30天] [页码]\n"
             f"默认查询{self.settings.default_mode}近 {DAYS[self.settings.default_period]} 天的第 1 页"
         )
         self._random_deck_usage = random_deck_usage(
@@ -305,7 +305,7 @@ class JimiHearthstone(Star):
         tiles = await self.data.tiles(asset_ids) if asset_ids else {}
         return catalog, tiles
 
-    @filter.command("炉石")
+    @filter.command("炉石", alias={"炉石帮助", "炉石菜单"})
     async def hearthstone_help(self, event: AstrMessageEvent):
         """查看基米炉石传说助手的图形化功能菜单。"""
         try:
@@ -319,12 +319,12 @@ class JimiHearthstone(Star):
         yield event.chain_result([Image.fromBytes(picture)])
         del picture
 
-    @filter.command("炉石卡组")
+    @filter.command("炉石卡组", alias={"查卡组", "看卡组", "解析卡组"})
     async def deck_image(self, event: AstrMessageEvent):
         """将卡组代码转换成包含主牌和备牌的图片。"""
         body = command_body(event)
         if not body:
-            yield event.plain_result("用法：/炉石卡组 <卡组代码>")
+            yield event.plain_result("用法：/炉石卡组 <卡组代码>（也支持 /查卡组 <卡组代码>）")
             return
 
         try:
@@ -349,13 +349,13 @@ class JimiHearthstone(Star):
 
         yield event.chain_result([Image.fromBytes(picture)])
 
-    @filter.command("炉石单卡")
+    @filter.command("炉石单卡", alias={"查卡", "查单卡", "单卡", "搜卡"})
     async def card_image(self, event: AstrMessageEvent):
         """按简体中文或英文卡名查询单卡及衍生卡图片。"""
         name = command_body(event)
         if not name or len(name) > 100:
             yield event.plain_result(
-                "用法：/炉石单卡 <卡名>，例如 /炉石单卡 雷诺·杰克逊"
+                "用法：/炉石单卡 <卡名>（也支持 /查卡、/查单卡），例如 /查卡 雷诺·杰克逊"
             )
             return
 
@@ -420,7 +420,7 @@ class JimiHearthstone(Star):
 
         yield event.chain_result([main_image, *(image for _, image in portraits)])
 
-    @filter.command("炉石卡组榜")
+    @filter.command("炉石卡组榜", alias={"卡组榜", "查卡组榜"})
     async def recent_decks(self, event: AstrMessageEvent):
         """查询近 1、7 或 30 天发布的标准或狂野卡组。"""
         args = command_body(event).split()
